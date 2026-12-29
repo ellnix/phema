@@ -3,15 +3,17 @@
 declare(strict_types=1);
 
 use Phema\Tests\Support\EnginePlan;
+use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\EngineSelection;
+use Phema\Tests\Support\VersionExpectations;
 
 /**
  * @param  array<string, string|false>  $env
- * @param  callable(string): bool  $canConnect
+ * @param  callable(string): ?string  $connectionError
  */
-function planFor(array $env, callable $canConnect): EnginePlan
+function planFor(array $env, callable $connectionError): EnginePlan
 {
-    return (new EngineSelection($env))->plan($canConnect);
+    return (new EngineSelection($env))->plan($connectionError);
 }
 
 test('a local run requires SQLite, probes the other engines and skips unreachable ones with a start command', function () {
@@ -19,16 +21,17 @@ test('a local run requires SQLite, probes the other engines and skips unreachabl
 
     $plan = planFor(
         ['PHEMA_TEST_ENGINES' => false, 'CI' => false],
-        function (string $engine) use (&$probed): bool {
+        function (string $engine) use (&$probed): ?string {
             $probed[] = $engine;
 
-            return $engine === 'sqlite';
+            return $engine === 'sqlite' ? null : 'Connection refused';
         },
     );
 
     expect($plan->run)->toBe(['sqlite'])
         ->and($plan->skip)->toHaveKeys(['mysql', 'mariadb', 'pgsql'])
         ->and($probed)->toBe(['sqlite', 'mysql', 'mariadb', 'pgsql'])
+        ->and($plan->skip['mysql'])->toContain('Connection refused')
         ->and($plan->skip['mysql'])->toContain('docker compose up -d --wait mysql')
         ->and($plan->skip['mariadb'])->toContain('docker compose up -d --wait mariadb')
         ->and($plan->skip['pgsql'])->toContain('docker compose up -d --wait postgres');
@@ -39,24 +42,25 @@ test('a local run without the variable runs reachable engines and skips only unr
 
     $plan = planFor(
         ['PHEMA_TEST_ENGINES' => false, 'CI' => false],
-        function (string $engine) use (&$probed): bool {
+        function (string $engine) use (&$probed): ?string {
             $probed[] = $engine;
 
-            return in_array($engine, ['sqlite', 'mysql', 'pgsql'], true);
+            return in_array($engine, ['sqlite', 'mysql', 'pgsql'], true) ? null : 'Service starting';
         },
     );
 
     expect($plan->run)->toBe(['sqlite', 'mysql', 'pgsql'])
         ->and($plan->skip)->toHaveKeys(['mariadb'])
         ->and($probed)->toBe(['sqlite', 'mysql', 'mariadb', 'pgsql'])
+        ->and($plan->skip['mariadb'])->toContain('Service starting')
         ->and($plan->skip['mariadb'])->toContain('docker compose up -d --wait mariadb');
 });
 
-test('a local run fails when SQLite is missing', function () {
+test('a local run fails when SQLite is missing and keeps the driver error', function () {
     expect(fn () => planFor(
         ['PHEMA_TEST_ENGINES' => false, 'CI' => false],
-        fn (string $engine): bool => false,
-    ))->toThrow(RuntimeException::class, 'SQLite is required');
+        fn (string $engine): string => 'could not find driver',
+    ))->toThrow(RuntimeException::class, 'could not find driver');
 });
 
 test('a listed engine runs and unlisted engines do not run', function () {
@@ -64,10 +68,10 @@ test('a listed engine runs and unlisted engines do not run', function () {
 
     $plan = planFor(
         ['PHEMA_TEST_ENGINES' => 'mysql', 'CI' => false],
-        function (string $engine) use (&$probed): bool {
+        function (string $engine) use (&$probed): ?string {
             $probed[] = $engine;
 
-            return $engine === 'mysql';
+            return $engine === 'mysql' ? null : 'Connection refused';
         },
     );
 
@@ -76,17 +80,17 @@ test('a listed engine runs and unlisted engines do not run', function () {
         ->and($probed)->toBe(['mysql']);
 });
 
-test('a local run fails when a listed engine is unreachable', function () {
+test('a local run fails when a listed engine is unreachable and keeps the error', function () {
     expect(fn () => planFor(
         ['PHEMA_TEST_ENGINES' => 'pgsql', 'CI' => false],
-        fn (string $engine): bool => false,
-    ))->toThrow(RuntimeException::class, 'requires the pgsql engine');
+        fn (string $engine): string => 'password authentication failed',
+    ))->toThrow(RuntimeException::class, 'password authentication failed');
 });
 
 test('the variable accepts a trimmed comma-separated list without duplicates', function () {
     $plan = planFor(
         ['PHEMA_TEST_ENGINES' => ' mysql , pgsql , mysql ', 'CI' => false],
-        fn (string $engine): bool => in_array($engine, ['mysql', 'pgsql'], true),
+        fn (string $engine): ?string => in_array($engine, ['mysql', 'pgsql'], true) ? null : 'Connection refused',
     );
 
     expect($plan->run)->toBe(['mysql', 'pgsql'])
@@ -96,7 +100,7 @@ test('the variable accepts a trimmed comma-separated list without duplicates', f
 test('an unknown or empty engine list fails', function (string $value) {
     expect(fn () => planFor(
         ['PHEMA_TEST_ENGINES' => $value, 'CI' => false],
-        fn (string $engine): bool => true,
+        fn (string $engine): ?string => null,
     ))->toThrow(RuntimeException::class);
 })->with([
     'unknown engine' => 'oracle',
@@ -107,7 +111,7 @@ test('an unknown or empty engine list fails', function (string $value) {
 test('CI fails when the variable is not set', function () {
     expect(fn () => planFor(
         ['PHEMA_TEST_ENGINES' => false, 'CI' => 'true'],
-        fn (string $engine): bool => true,
+        fn (string $engine): ?string => null,
     ))->toThrow(RuntimeException::class, 'PHEMA_TEST_ENGINES must be set');
 });
 
@@ -116,10 +120,10 @@ test('CI runs only the listed engines and never skips', function () {
 
     $plan = planFor(
         ['PHEMA_TEST_ENGINES' => 'sqlite,mariadb', 'CI' => 'true'],
-        function (string $engine) use (&$probed): bool {
+        function (string $engine) use (&$probed): ?string {
             $probed[] = $engine;
 
-            return in_array($engine, ['sqlite', 'mariadb'], true);
+            return in_array($engine, ['sqlite', 'mariadb'], true) ? null : 'Connection refused';
         },
     );
 
@@ -128,9 +132,44 @@ test('CI runs only the listed engines and never skips', function () {
         ->and($probed)->toBe(['sqlite', 'mariadb']);
 });
 
-test('CI fails when a listed engine is unreachable', function () {
+test('CI fails when a listed engine is unreachable and keeps the error', function () {
     expect(fn () => planFor(
         ['PHEMA_TEST_ENGINES' => 'mysql', 'CI' => 'true'],
-        fn (string $engine): bool => false,
-    ))->toThrow(RuntimeException::class, 'requires the mysql engine');
+        fn (string $engine): string => 'Access denied for user',
+    ))->toThrow(RuntimeException::class, 'Access denied for user');
+});
+
+test('requesting an unknown engine name throws', function () {
+    expect(fn () => Engines::only('postgres'))->toThrow(InvalidArgumentException::class, 'Unknown engine [postgres]');
+
+    expect(fn () => (new VersionExpectations([]))->serverVersion('postgres'))
+        ->toThrow(InvalidArgumentException::class, 'Unknown engine [postgres]');
+});
+
+test('CI requires the Laravel and server version expectations', function () {
+    $expectations = new VersionExpectations(['CI' => 'true']);
+
+    expect(fn () => $expectations->laravelMajor())->toThrow(RuntimeException::class, 'PHEMA_EXPECTED_LARAVEL');
+    expect(fn () => $expectations->serverVersion('mysql'))->toThrow(RuntimeException::class, 'PHEMA_EXPECTED_MYSQL');
+    expect(fn () => $expectations->serverVersion('mariadb'))->toThrow(RuntimeException::class, 'PHEMA_EXPECTED_MARIADB');
+    expect(fn () => $expectations->serverVersion('pgsql'))->toThrow(RuntimeException::class, 'PHEMA_EXPECTED_PGSQL');
+});
+
+test('version expectations are optional locally and accept specific or generic server versions', function () {
+    $local = new VersionExpectations(['CI' => false]);
+
+    expect($local->laravelMajor())->toBeNull()
+        ->and($local->serverVersion('mysql'))->toBeNull();
+
+    $expectations = new VersionExpectations([
+        'CI' => 'true',
+        'PHEMA_EXPECTED_LARAVEL' => '13',
+        'PHEMA_EXPECTED_SERVER_VERSION' => '8.4',
+        'PHEMA_EXPECTED_MARIADB' => '11.8',
+    ]);
+
+    expect($expectations->laravelMajor())->toBe('13')
+        ->and($expectations->serverVersion('mysql'))->toBe('8.4')
+        ->and($expectations->serverVersion('mariadb'))->toBe('11.8')
+        ->and($expectations->serverVersion('sqlite'))->toBeNull();
 });

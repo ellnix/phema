@@ -1,5 +1,5 @@
-ARG POSTGRES_IMAGE=postgres:18
-FROM ${POSTGRES_IMAGE}
+ARG POSTGRES_VERSION=18
+FROM postgres:${POSTGRES_VERSION}
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

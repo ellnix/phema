@@ -7,8 +7,9 @@ namespace Phema\Tests\Support;
 use RuntimeException;
 
 /**
- * Applies the engine rules from the test design: local runs default to SQLite,
- * CI must name its engines, and an explicitly listed engine must be reachable.
+ * Applies the engine rules from the test design: local runs require SQLite and
+ * run reachable engines, CI must name its engines, and a listed engine must
+ * be reachable.
  */
 final readonly class EngineSelection
 {
@@ -29,15 +30,16 @@ final readonly class EngineSelection
     }
 
     /**
-     * @param  callable(string): bool  $canConnect
+     * @param  callable(string): ?string  $connectionError  null when reachable
      */
-    public function plan(callable $canConnect): EnginePlan
+    public function plan(callable $connectionError): EnginePlan
     {
         $requested = $this->requestedEngines();
 
         if ($requested === null) {
-            if (! $canConnect('sqlite')) {
-                throw new RuntimeException('SQLite is required for the test suite but cannot be opened.');
+            $sqliteError = $connectionError('sqlite');
+            if ($sqliteError !== null) {
+                throw new RuntimeException("SQLite is required for the test suite but cannot be opened: {$sqliteError}");
             }
 
             $run = ['sqlite'];
@@ -48,11 +50,12 @@ final readonly class EngineSelection
                     continue;
                 }
 
-                if ($canConnect($engine)) {
+                $error = $connectionError($engine);
+                if ($error === null) {
                     $run[] = $engine;
                 } else {
                     $service = $engine === 'pgsql' ? 'postgres' : $engine;
-                    $skip[$engine] = "{$engine} is not reachable. Start it with: docker compose up -d --wait {$service}";
+                    $skip[$engine] = "{$engine} is not reachable: {$error}. Start it with: docker compose up -d --wait {$service}";
                 }
             }
 
@@ -60,8 +63,9 @@ final readonly class EngineSelection
         }
 
         foreach ($requested as $engine) {
-            if (! $canConnect($engine)) {
-                throw new RuntimeException("PHEMA_TEST_ENGINES requires the {$engine} engine, but it cannot be reached.");
+            $error = $connectionError($engine);
+            if ($error !== null) {
+                throw new RuntimeException("PHEMA_TEST_ENGINES requires the {$engine} engine, but it cannot be reached: {$error}");
             }
         }
 

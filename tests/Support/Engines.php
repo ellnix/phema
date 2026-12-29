@@ -19,16 +19,47 @@ final class Engines
 
     public static function plan(): EnginePlan
     {
-        return self::$plan ??= EngineSelection::fromEnvironment()->plan(self::canConnect(...));
+        return self::$plan ??= EngineSelection::fromEnvironment()->plan(self::connectionError(...));
     }
 
-    public static function canConnect(string $engine): bool
+    /**
+     * Resolve the engines requested by a test against this run's plan.
+     */
+    public static function only(string ...$engines): EnginePlan
+    {
+        $engines = array_values(array_unique($engines));
+
+        foreach ($engines as $engine) {
+            if (! in_array($engine, EngineSelection::SUPPORTED, true)) {
+                throw new InvalidArgumentException("Unknown engine [{$engine}].");
+            }
+        }
+
+        $plan = self::plan();
+        $run = [];
+        $skip = [];
+
+        foreach ($engines as $engine) {
+            if (in_array($engine, $plan->run, true)) {
+                $run[] = $engine;
+            } elseif (isset($plan->skip[$engine])) {
+                $skip[$engine] = $plan->skip[$engine];
+            }
+        }
+
+        return new EnginePlan($run, $skip);
+    }
+
+    /**
+     * The connection error for an engine, or null when it is reachable.
+     */
+    public static function connectionError(string $engine): ?string
     {
         try {
             if ($engine === 'sqlite') {
                 new PDO('sqlite::memory:');
 
-                return true;
+                return null;
             }
 
             $server = self::server($engine);
@@ -46,9 +77,9 @@ final class Engines
             $pdo = new PDO($dsn, $server['user'], $server['password'], $options);
             $pdo->query('select 1');
 
-            return true;
-        } catch (PDOException) {
-            return false;
+            return null;
+        } catch (PDOException $exception) {
+            return $exception->getMessage();
         }
     }
 
@@ -111,9 +142,28 @@ final class Engines
         return sprintf('phema_%s_%s_%s', self::worktreeHash(), self::worker(), $which);
     }
 
+    public static function sqliteDatabasePath(string $name): string
+    {
+        self::assertIdentifier($name);
+
+        return sys_get_temp_dir().DIRECTORY_SEPARATOR.$name;
+    }
+
     public static function createDatabase(string $engine, string $name): void
     {
         self::assertIdentifier($name);
+        self::assertEngine($engine);
+
+        if ($engine === 'sqlite') {
+            self::deleteSqliteDatabase($name);
+            $path = self::sqliteDatabasePath($name);
+
+            if (file_put_contents($path, '') === false) {
+                throw new RuntimeException("Could not create SQLite database [{$path}].");
+            }
+
+            return;
+        }
 
         $pdo = self::adminPdo($engine);
 
@@ -127,6 +177,13 @@ final class Engines
     public static function dropDatabase(string $engine, string $name): void
     {
         self::assertIdentifier($name);
+        self::assertEngine($engine);
+
+        if ($engine === 'sqlite') {
+            self::deleteSqliteDatabase($name);
+
+            return;
+        }
 
         $pdo = self::adminPdo($engine);
 
@@ -198,10 +255,28 @@ final class Engines
         return $clean === null || $clean === '' ? '1' : $clean;
     }
 
+    private static function assertEngine(string $engine): void
+    {
+        if (! in_array($engine, EngineSelection::SUPPORTED, true)) {
+            throw new InvalidArgumentException("Unsupported engine [{$engine}].");
+        }
+    }
+
     private static function assertIdentifier(string $name): void
     {
         if (preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
             throw new InvalidArgumentException("Invalid database name [{$name}].");
+        }
+    }
+
+    private static function deleteSqliteDatabase(string $name): void
+    {
+        $path = self::sqliteDatabasePath($name);
+
+        foreach ([$path, "{$path}-journal", "{$path}-wal", "{$path}-shm"] as $file) {
+            if (is_file($file) && ! unlink($file)) {
+                throw new RuntimeException("Could not delete SQLite database file [{$file}].");
+            }
         }
     }
 }

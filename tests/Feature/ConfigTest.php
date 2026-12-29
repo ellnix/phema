@@ -53,6 +53,13 @@ test('auto dump is on only in the local environment by default', function () {
     }
 });
 
+test('auto dump is off when APP_ENV is unset', function () {
+    expect(ConfigFile::load([
+        'APP_ENV' => null,
+        'PHEMA_AUTO_DUMP_ON_MIGRATION' => null,
+    ])['auto_dump_on_migration'])->toBeFalse();
+});
+
 test('the auto dump environment variable overrides the local default', function () {
     expect(ConfigFile::load([
         'APP_ENV' => 'local',

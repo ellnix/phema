@@ -3,6 +3,10 @@ name: phema
 services:
   mysql:
     image: ${PHEMA_MYSQL_IMAGE:-mysql:8.4}
+    command:
+      - --performance-schema=OFF
+      - --skip-log-bin
+      - --innodb-redo-log-capacity=67108864
     environment:
       MYSQL_ROOT_PASSWORD: phema
       MYSQL_ROOT_HOST: "%"
@@ -21,6 +25,10 @@ services:
 
   mariadb:
     image: ${PHEMA_MARIADB_IMAGE:-mariadb:11.8}
+    command:
+      - --performance-schema=OFF
+      - --skip-log-bin
+      - --innodb-log-file-size=67108864
     environment:
       MARIADB_ROOT_PASSWORD: phema
       MARIADB_DATABASE: phema
@@ -40,7 +48,16 @@ services:
     build:
       context: ./docker/postgres
       args:
-        POSTGRES_IMAGE: ${PHEMA_POSTGRES_IMAGE:-postgres:18}
+        POSTGRES_VERSION: ${PHEMA_POSTGRES_VERSION:-18}
+    image: phema-postgres:${PHEMA_POSTGRES_VERSION:-18}
+    command:
+      - postgres
+      - -c
+      - max_wal_size=128MB
+      - -c
+      - fsync=off
+      - -c
+      - shared_buffers=64MB
     environment:
       POSTGRES_USER: phema
       POSTGRES_PASSWORD: phema
