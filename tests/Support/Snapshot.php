@@ -29,6 +29,9 @@ final class Snapshot
 
         $snapshot = match ($database->engine) {
             'sqlite' => self::sqlite($connection, $source),
+            'mysql', 'mariadb' => $source
+                ? MySqlSnapshot::expected(MySqlSnapshot::of($connection), $database->engine === 'mariadb')
+                : MySqlSnapshot::of($connection),
             default => throw new InvalidArgumentException("No snapshot for [{$database->engine}] yet."),
         };
 
