@@ -39,13 +39,17 @@ foreach ($plan->run as $engine) {
                 'empty_string', 'enabled', 'quoted_string', 'question_string', 'namespace', 'greeting', 'quoted_status',
             ]);
 
+            // Before MariaDB 10.7, uuid() creates a char(36).
+            $nativeUuid = $engine === 'mariadb'
+                && version_compare(DB::connection($database->connection)->getServerVersion(), '10.7', '>=');
+
             $types = match ($engine) {
                 'mysql', 'mariadb' => [
                     'bigint', 'char', 'varchar', 'text', 'tinytext', 'mediumtext', 'longtext',
                     'tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'tinyint', 'smallint',
                     'mediumint', 'int', 'bigint', 'float', 'double', 'decimal', 'tinyint', 'date', 'datetime',
                     'datetime', 'time', 'time', 'timestamp', 'timestamp', 'year', 'blob', 'binary',
-                    $engine === 'mariadb' ? 'uuid' : 'char', 'char', 'varchar', 'varchar',
+                    $nativeUuid ? 'uuid' : 'char', 'char', 'varchar', 'varchar',
                     $engine === 'mysql' ? 'json' : 'longtext', $engine === 'mysql' ? 'json' : 'longtext', 'enum', 'varchar',
                     'double', 'datetime', 'timestamp', 'time', 'varbinary', 'int', 'varchar', 'tinyint',
                     'varchar', 'varchar', 'varchar', 'varchar', 'enum',
