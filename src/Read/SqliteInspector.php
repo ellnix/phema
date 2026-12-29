@@ -7,6 +7,7 @@ namespace Phema\Read;
 use Illuminate\Database\Connection;
 use Phema\Model\Index;
 use Phema\Model\Problem;
+use RuntimeException;
 
 /**
  * SQLite's pragmas, and for what they hide the CREATE TABLE text.
@@ -121,6 +122,10 @@ final class SqliteInspector implements Inspector
      */
     private function tables(Connection $connection): array
     {
+        if (version_compare($connection->getServerVersion(), '3.37.0', '<')) {
+            throw new RuntimeException("Phema needs SQLite 3.37 or newer; this is {$connection->getServerVersion()}.");
+        }
+
         $prefix = $connection->getTablePrefix();
         $tables = [];
 

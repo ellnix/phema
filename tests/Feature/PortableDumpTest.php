@@ -40,7 +40,7 @@ foreach ($plan->run as $engine) {
                 $table->unsignedBigInteger('parent_id')->nullable();
                 $table->string('title');
                 $table->text('body')->nullable();
-                $table->decimal('price', 8, 2)->default(0);
+                $table->decimal('price', 12, 4)->default(0);
                 $table->date('day')->nullable();
                 $table->time('at')->nullable();
                 $table->dateTime('published_at')->useCurrent();
@@ -55,6 +55,10 @@ foreach ($plan->run as $engine) {
             app(Loader::class)->load(DB::connection($target->connection), app(SchemaFile::class)->load());
 
             $loaded = Schema::connection($target->connection);
+
+            // SQLite has forgotten the precision; the file takes one that holds ordinary values.
+            $price = collect($loaded->getColumns('posts'))->firstWhere('name', 'price');
+            expect(data_get($price, 'type'))->toMatch('/^(decimal|numeric)\(38,10\)$/');
 
             expect($loaded->getColumnListing('users'))->toBe($schema->getColumnListing('users'))
                 ->and($loaded->getColumnListing('posts'))->toBe($schema->getColumnListing('posts'))

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\SQLiteConnection;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Phema\Dump\Dumper;
@@ -242,3 +243,22 @@ it('reads the migration names from the configured table', function (string|array
     'a name' => ['history'],
     'the array form' => [['table' => 'history']],
 ]);
+
+it('says which SQLite it needs', function () {
+    onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path): void {
+        DB::extend('old', fn () => new class(DB::connection($a->connection)->getPdo(), '', '', ['driver' => 'sqlite']) extends SQLiteConnection
+        {
+            public function getServerVersion(): string
+            {
+                return '3.36.0';
+            }
+        });
+        config(['database.connections.old' => ['driver' => 'sqlite']]);
+
+        [$exit, $output] = phemaDump('old');
+
+        expect($exit)->toBe(1)
+            ->and($output)->toContain('Phema needs SQLite 3.37 or newer; this is 3.36.0.')
+            ->and(is_file($path))->toBeFalse();
+    });
+});

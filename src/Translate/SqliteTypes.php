@@ -81,7 +81,9 @@ final readonly class SqliteTypes implements TypeMap
             'jsonb' => $this->connection->getConfig('use_native_jsonb') ? $call('jsonb') : $unsupported,
             'float' => $call('float', 53),
             'double' => $call('double'),
-            'numeric' => $call('decimal', 8, 2),
+            // SQLite has forgotten the precision. Elsewhere the file must neither round nor overflow
+            // ordinary values, and 38 is the most that every engine accepts.
+            'numeric' => $call('decimal', 38, 10),
             'datetime' => $call('dateTime', 0),
             'date' => $call('date'),
             'time' => $call('time', 0),
