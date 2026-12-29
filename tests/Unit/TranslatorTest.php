@@ -37,7 +37,7 @@ function keyed(string $name, string $id = 'bigIncrements', array $columns = [], 
     return Make::table(
         name: $name,
         columns: [Make::column('id', $id, autoIncrement: str_ends_with(strtolower($id), 'increments')), ...$columns],
-        indexes: [Make::index("{$name}_pkey", ['id'], 'primary')],
+        indexes: [Make::index('primary', ['id'], 'primary')],
         foreignKeys: $foreignKeys,
     );
 }
@@ -47,7 +47,7 @@ it('orders tables, indexes and foreign keys by name and keeps the columns in pla
     $indexes = [
         Make::index('z_index', ['a']),
         Make::index('a_unique', ['b'], 'unique'),
-        Make::index('posts_pkey', ['b', 'a'], 'primary'),
+        Make::index('primary', ['b', 'a'], 'primary'),
     ];
     $keys = [
         Make::foreignKey('z_foreign', ['a'], 'users', ['id']),
@@ -86,7 +86,7 @@ it('writes every option of indexes, keys and tables', function () {
         collation: 'latin1_swedish_ci',
     );
 
-    expect(Printed::tables(translated([$table, keyed('users')]))['posts'])->toBe([
+    expect(Printed::tables(translated([$table, keyed('users')], 'mysql'))['posts'])->toBe([
         "engine('InnoDB')",
         "charset('latin1')",
         "collation('latin1_swedish_ci')",
@@ -163,12 +163,12 @@ it('does not switch columns that reference a signed column', function () {
 it('ends on a cycle of keys, switched only if something in it is unsigned', function (string $extra, string $expected) {
     $a = Make::table('a',
         columns: [Make::column('id', 'bigInteger'), Make::column('b_id', 'bigInteger')],
-        indexes: [Make::index('a_pkey', ['id'], 'primary')],
+        indexes: [Make::index('primary', ['id'], 'primary')],
         foreignKeys: [Make::foreignKey('f1', ['b_id'], 'b', ['id'])],
     );
     $b = Make::table('b',
         columns: [Make::column('id', 'bigInteger'), Make::column('a_id', 'bigInteger'), Make::column('extra', $extra)],
-        indexes: [Make::index('b_pkey', ['id'], 'primary'), Make::index('b_extra', ['extra'], 'unique')],
+        indexes: [Make::index('primary', ['id'], 'primary'), Make::index('b_extra', ['extra'], 'unique')],
         foreignKeys: [Make::foreignKey('f2', ['a_id'], 'a', ['b_id']), Make::foreignKey('f3', ['id'], 'b', ['extra'])],
     );
     $a = Make::table('a', $a->columns, [...$a->indexes, Make::index('a_b', ['b_id'], 'unique')], $a->foreignKeys);
@@ -186,7 +186,7 @@ it('ends on a cycle of keys, switched only if something in it is unsigned', func
 it('prints no primary() line beside a lone auto-increment column', function (string $type) {
     $table = Make::table(
         columns: [Make::column('id', $type, autoIncrement: true)],
-        indexes: [Make::index('posts_pkey', ['id'], 'primary')],
+        indexes: [Make::index('primary', ['id'], 'primary')],
     );
 
     expect(Printed::tables(translated([$table]))['posts'])->toHaveCount(1);
@@ -198,18 +198,18 @@ it('prints primary() for a composite key and for a column that does not count', 
     'composite' => [
         Make::table(
             columns: [Make::column('id', 'integer', autoIncrement: true), Make::column('n', 'integer')],
-            indexes: [Make::index('posts_pkey', ['id', 'n'], 'primary')],
+            indexes: [Make::index('primary', ['id', 'n'], 'primary')],
         ),
         "primary(['id','n'])",
     ],
     'plain' => [
-        Make::table(columns: [Make::column('id', 'integer')], indexes: [Make::index('posts_pkey', ['id'], 'primary')]),
+        Make::table(columns: [Make::column('id', 'integer')], indexes: [Make::index('primary', ['id'], 'primary')]),
         "primary(['id'])",
     ],
     'identity without autoIncrement()' => [
         Make::table(
             columns: [Make::column('id', 'integer', identity: 'always')],
-            indexes: [Make::index('posts_pkey', ['id'], 'primary')],
+            indexes: [Make::index('primary', ['id'], 'primary')],
         ),
         "primary(['id'])",
     ],
@@ -218,24 +218,24 @@ it('prints primary() for a composite key and for a column that does not count', 
 it('reports what the omitted primary() line would have carried', function () {
     $table = Make::table(
         columns: [Make::column('id', 'bigIncrements', autoIncrement: true)],
-        indexes: [Make::index('posts_pkey', ['id'], 'primary', algorithm: 'hash')],
+        indexes: [Make::index('primary', ['id'], 'primary', algorithm: 'hash')],
     );
 
-    expect(Printed::problems(translated([$table], 'mysql')))->toBe(['index:posts.posts_pkey']);
+    expect(Printed::problems(translated([$table], 'mysql')))->toBe(['primary:posts']);
 });
 
 it('reports index options the builder cannot set', function (Index $index) {
     $table = Make::table(columns: [Make::column('title', 'string'), Make::column('body', 'string')], indexes: [$index]);
     $translation = translated([$table]);
 
-    expect(Printed::problems($translation))->toBe(["index:posts.{$index->name}"])
+    expect(Printed::problems($translation))->toBe([$index->kind === 'primary' ? 'primary:posts' : "index:posts.{$index->name}"])
         ->and(Printed::tables($translation)['posts'])->toHaveCount(2);
 })->with([
     'algorithm on spatial' => [Make::index(kind: 'spatial', algorithm: 'gist')],
     'algorithm on vector' => [Make::index(kind: 'vector', algorithm: 'ivfflat')],
     'language on a plain index' => [Make::index(language: 'german')],
     'nulls not distinct on a plain index' => [Make::index(nullsNotDistinct: true)],
-    'a deferrable primary key' => [Make::index(kind: 'primary', deferrable: 'deferred')],
+    'a deferrable primary key' => [Make::index('primary', kind: 'primary', deferrable: 'deferred')],
     'vector over two columns' => [Make::index(kind: 'vector', columns: ['title', 'body'])],
     'a column that does not exist' => [Make::index(columns: ['missing'])],
 ]);
@@ -308,6 +308,90 @@ it('sorts migrations by the bytes of their names and hands on the count of unpre
 it('reports a table without columns', function () {
     expect(Printed::problems(translated([Make::table()], 'pgsql')))->toBe(['table:posts']);
 });
+
+it('writes an algorithm only where the grammar uses it', function (string $driver, Index $index, bool $allowed) {
+    $table = Make::table(columns: [Make::column('a', 'string')], indexes: [$index]);
+    $key = $index->kind === 'primary' ? 'primary:posts' : "index:posts.{$index->name}";
+
+    expect(Printed::problems(translated([$table], $driver)))->toBe($allowed ? [] : [$key]);
+})->with(function () {
+    $primary = Make::index('primary', ['a'], 'primary', algorithm: 'btree');
+    $unique = Make::index('i', ['a'], 'unique', algorithm: 'btree');
+    $plain = Make::index('i', ['a'], algorithm: 'btree');
+    $fulltext = Make::index('i', ['a'], 'fulltext', algorithm: 'btree');
+
+    return [
+        ['mysql', $primary, true], ['mysql', $unique, true], ['mysql', $plain, true], ['mysql', $fulltext, false],
+        ['mariadb', $unique, true], ['mariadb', $fulltext, false],
+        ['pgsql', $plain, true], ['pgsql', $primary, false], ['pgsql', $unique, false], ['pgsql', $fulltext, false],
+        ['sqlite', $plain, false], ['sqlsrv', $plain, false],
+    ];
+});
+
+it('reports a table that Laravel cannot read', function (string $name, string $driver, bool $reported) {
+    $table = Make::table($name, [Make::column('a', 'string')]);
+
+    expect(Printed::problems(translated([$table], $driver)))->toBe($reported ? ["table:{$name}"] : []);
+})->with([
+    ["we'ird", 'sqlite', true], ["we'ird", 'pgsql', true], ["we'ird", 'mysql', true],
+    ['back\slash', 'mysql', true], ['back\slash', 'mariadb', true], ['back\slash', 'pgsql', false],
+]);
+
+it('reports names that would be read as a JSON path or as every column', function (Table $table, string $key) {
+    expect(Printed::problems(translated([$table, keyed('users')])))->toBe([$key]);
+})->with([
+    'a column with ->' => [Make::table(columns: [Make::column('a->b', 'string')]), 'column:posts.a->b'],
+    'a column named *' => [Make::table(columns: [Make::column('*', 'string')]), 'column:posts.*'],
+    'an index with ->' => [Make::table(columns: [Make::column('a', 'string')], indexes: [Make::index('a->b', ['a'])]), 'index:posts.a->b'],
+    'an index named *' => [Make::table(columns: [Make::column('a', 'string')], indexes: [Make::index('*', ['a'])]), 'index:posts.*'],
+    'a key with ->' => [
+        Make::table(columns: [Make::column('user_id', 'bigInteger')], foreignKeys: [Make::foreignKey('a->b')]),
+        'foreign:posts.a->b',
+    ],
+]);
+
+it('allows -> in a table name', function () {
+    expect(Printed::problems(translated([Make::table('a->b', [Make::column('a', 'string')])])))->toBe([]);
+});
+
+it('reports a counting column outside the primary key that the type map did not refuse', function () {
+    $types = new SpellingTypeMap;
+    $table = Make::table(columns: [Make::column('n', 'integer', autoIncrement: true)]);
+
+    $translation = (new Translator)->translate(new Database([$table], [], [], 0), $types, new Ignore([]), 'sqlite');
+
+    expect(Printed::problems($translation))->toBe(['column:posts.n'])
+        ->and($translation->problems[0]->reason)->toContain('outside the primary key')
+        ->and($types->asked)->toHaveKey('posts.n');
+});
+
+it('switches every integer method, taking the referenced column that belongs to each column', function (string $method) {
+    $users = Make::table('users',
+        columns: [Make::column('a', 'bigInteger'), Make::column('b', 'unsignedBigInteger')],
+        indexes: [Make::index('u', ['a', 'b'], 'unique')],
+    );
+    $posts = Make::table('posts',
+        columns: [Make::column('x', $method), Make::column('y', $method)],
+        foreignKeys: [Make::foreignKey('f', ['x', 'y'], 'users', ['a', 'b'])],
+    );
+
+    expect(array_slice(Printed::tables(translated([$posts, $users], 'pgsql'))['posts'], 0, 2))
+        ->toBe(["{$method}('x')", 'unsigned'.ucfirst($method)."('y')"]);
+})->with(['tinyInteger', 'smallInteger', 'mediumInteger', 'integer', 'bigInteger']);
+
+it('numbers unnamed keys alike in either read order when they differ only late in the order', function (ForeignKey $first, ForeignKey $second) {
+    $posts = fn (ForeignKey $a, ForeignKey $b): Table => Make::table(
+        columns: [Make::column('user_id', 'bigInteger')],
+        foreignKeys: [$a, $b],
+    );
+
+    expect(Printed::tables(translated([$posts($second, $first), keyed('users')], 'mysql'))['posts'])
+        ->toBe(Printed::tables(translated([$posts($first, $second), keyed('users')], 'mysql'))['posts']);
+})->with([
+    'onUpdate' => [Make::foreignKey(null, onUpdate: 'cascade'), Make::foreignKey(null, onUpdate: 'set null')],
+    'deferrable' => [Make::foreignKey(null, deferrable: 'deferred'), Make::foreignKey(null, deferrable: 'immediate')],
+    'notValid' => [Make::foreignKey(null), Make::foreignKey(null, notValid: true)],
+]);
 
 /**
  * For every property of every model class: a database that differs in that

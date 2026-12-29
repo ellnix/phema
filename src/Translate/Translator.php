@@ -59,7 +59,7 @@ final class Translator
         $problems = [];
 
         foreach ($db->problems as $problem) {
-            $table = $problem->table ?? (in_array($problem->kind, ['table', 'partition'], true) ? $problem->name : null);
+            $table = $problem->table ?? (in_array($problem->kind, ['table', 'partition', 'primary'], true) ? $problem->name : null);
 
             if ($table !== null && $ignored("table:{$table}")) {
                 continue;
@@ -90,8 +90,8 @@ final class Translator
         $chains = [];
 
         foreach ($kept as $table) {
-            if ($this->unwritable($table->name)) {
-                $problems[] = new Problem('table', null, $table->name, $this->unwritableReason());
+            if ($this->unwritableTable($table->name, $driver)) {
+                $problems[] = new Problem('table', null, $table->name, 'has a name that Laravel cannot read or write');
 
                 continue;
             }
@@ -119,8 +119,8 @@ final class Translator
             $tables[] = new TableCalls($table->name, [
                 ...$this->optionLines($table),
                 ...array_values($chains[$table->name]),
-                ...$this->indexLines($table, $chains[$table->name], $problems),
-                ...$this->foreignKeyLines($table, $byName, $original, $driver, $problems),
+                ...$this->indexLines($table, $chains[$table->name], $driver, $problems),
+                ...$this->foreignKeyLines($table, $byName, $original, $ignore, $driver, $problems),
             ]);
         }
 
@@ -149,7 +149,7 @@ final class Translator
         return new Table(
             $table->name,
             array_values(array_filter($table->columns, fn (Column $column): bool => ! $ignored("column:{$table->name}.{$column->name}"))),
-            array_values(array_filter($table->indexes, fn (Index $index): bool => ! $ignored("index:{$table->name}.{$index->name}"))),
+            array_values(array_filter($table->indexes, fn (Index $index): bool => ! $ignored($this->indexProblemFor($table, $index, '')->key()))),
             $foreignKeys,
             $table->comment,
             $table->engine,
@@ -199,7 +199,7 @@ final class Translator
             $mentioned = $this->mentionedColumn($column, $ignoredColumns);
 
             if ($this->unwritable($column->name) || str_contains($column->name, ',')) {
-                $problems[] = $problem('has a dot, a comma or " as " in its name, which Laravel cannot write');
+                $problems[] = $problem('has a name that Laravel cannot write');
             } elseif ($column->autoIncrement && $this->inPrimaryKey($original, $column) && ! $this->inPrimaryKey($table, $column)) {
                 $problems[] = $problem('counts up, but its primary key is ignored');
             } elseif ($mentioned !== null) {
@@ -211,6 +211,9 @@ final class Translator
                     $problems[] = $chain;
                 } elseif (! method_exists($this->blueprint, $chain[0]->method)) {
                     $problems[] = $problem("needs Blueprint::{$chain[0]->method}(), which the installed Laravel lacks");
+                } elseif ($this->declaresKey($chain) && ! $this->inPrimaryKey($table, $column)) {
+                    // The type map has to refuse this; nothing else would report the key Laravel adds.
+                    $problems[] = $problem('counts up outside the primary key, so Laravel would add a key of its own');
                 } else {
                     $chains[$column->name] = $chain;
                 }
@@ -228,7 +231,9 @@ final class Translator
         $expressions = array_filter([$column->generated, $column->defaultIsExpression ? $column->default : null]);
 
         foreach ($names as $name) {
-            $pattern = '/(?<![\p{L}\p{N}_$])'.preg_quote($name, '/').'(?![\p{L}\p{N}_$])/iu';
+            // A quote inside a quoted name is written twice.
+            $written = [$name, str_replace('"', '""', $name), str_replace('`', '``', $name), str_replace(']', ']]', $name)];
+            $pattern = '/(?<![\p{L}\p{N}_$])(?:'.implode('|', array_map(fn (string $form): string => preg_quote($form, '/'), $written)).')(?![\p{L}\p{N}_$])/iu';
 
             foreach ($expressions as $expression) {
                 // A failed match counts as a mention: the safe side.
@@ -333,7 +338,7 @@ final class Translator
      * @param  list<Problem>  $problems
      * @return list<list<Call>>
      */
-    private function indexLines(Table $table, array $chains, array &$problems): array
+    private function indexLines(Table $table, array $chains, string $driver, array &$problems): array
     {
         $indexes = $table->indexes;
         usort($indexes, fn (Index $a, Index $b): int => [$a->kind !== 'primary'] <=> [$b->kind !== 'primary']
@@ -346,16 +351,26 @@ final class Translator
             // Laravel declares the key itself for a lone counting column, and SQLite rejects a second one.
             $declared = $index->kind === 'primary' && count($index->columns) === 1
                 && $this->declaresKey($chains[$index->columns[0]] ?? []);
-            $reason = $this->indexProblem($index, $columns, $declared);
+            $reason = $this->indexProblem($index, $columns, $declared, $driver);
 
             if ($reason !== null) {
-                $problems[] = new Problem('index', $table->name, $index->name, $reason);
+                $problems[] = $this->indexProblemFor($table, $index, $reason);
             } elseif (! $declared) {
                 $lines[] = $this->indexLine($index);
             }
         }
 
         return $lines;
+    }
+
+    /**
+     * A primary key goes by its table: its name is not preserved. See Problem.
+     */
+    private function indexProblemFor(Table $table, Index $index, string $reason): Problem
+    {
+        return $index->kind === 'primary'
+            ? new Problem('primary', null, $table->name, $reason)
+            : new Problem('index', $table->name, $index->name, $reason);
     }
 
     /**
@@ -375,20 +390,25 @@ final class Translator
     /**
      * @param  list<string>  $columns  Those of the table.
      */
-    private function indexProblem(Index $index, array $columns, bool $declared): ?string
+    private function indexProblem(Index $index, array $columns, bool $declared, string $driver): ?string
     {
         $missing = array_values(array_diff($index->columns, $columns));
         $method = self::INDEX_METHODS[$index->kind];
+        // Elsewhere the grammars drop the algorithm, or write SQL the server rejects.
+        $takesAlgorithm = match ($driver) {
+            'mysql', 'mariadb' => in_array($index->kind, ['primary', 'unique', 'index'], true),
+            'pgsql' => $index->kind === 'index',
+            default => false,
+        };
         $unsupported = array_keys(array_filter([
-            'an algorithm' => $index->algorithm !== null
-                && (in_array($index->kind, ['spatial', 'vector'], true) || $declared),
+            'an algorithm' => $index->algorithm !== null && (! $takesAlgorithm || $declared),
             'a language' => $index->language !== null && $index->kind !== 'fulltext',
             '"nulls not distinct"' => $index->nullsNotDistinct && $index->kind !== 'unique',
             'deferrability' => $index->deferrable !== null && $index->kind !== 'unique',
         ]));
 
         return match (true) {
-            $index->kind !== 'primary' && $this->unwritable($index->name) => $this->unwritableReason(),
+            $index->kind !== 'primary' && $this->unwritable($index->name) => 'has a name that Laravel cannot write',
             $missing !== [] => "uses the column {$missing[0]}, which is not in the file",
             $unsupported !== [] => "has {$unsupported[0]}, which the schema builder cannot set on it",
             $index->kind === 'vector' && count($index->columns) !== 1 => 'covers several columns, and vectorIndex() takes one',
@@ -445,9 +465,17 @@ final class Translator
      * @param  list<Problem>  $problems
      * @return list<list<Call>>
      */
-    private function foreignKeyLines(Table $table, array $tables, array $original, string $driver, array &$problems): array
+    private function foreignKeyLines(Table $table, array $tables, array $original, Ignore $ignore, string $driver, array &$problems): array
     {
         $lines = [];
+        $renamed = [];
+
+        // The next dump numbers only the keys that are left.
+        foreach ($this->identified($table->foreignKeys) as [$identifier, $key]) {
+            if ($key->name === null && $ignore->matches("foreign:{$table->name}.{$identifier}")) {
+                $renamed[] = [$key, $identifier];
+            }
+        }
 
         // Numbered among all the table's keys, or ignoring "x" would rename "x#2".
         foreach ($this->identified($original[$table->name]->foreignKeys) as [$identifier, $key]) {
@@ -456,6 +484,12 @@ final class Translator
             }
 
             $reason = $this->foreignKeyProblem($key, $table, $tables, $original, $driver);
+
+            foreach ($renamed as [$other, $next]) {
+                if ($other === $key) {
+                    $reason ??= "would be named {$next} in the next dump, which \"ignore\" leaves out";
+                }
+            }
 
             if ($reason !== null) {
                 $problems[] = new Problem('foreign', $table->name, $identifier, $reason);
@@ -496,7 +530,7 @@ final class Translator
     private function foreignKeyProblem(ForeignKey $key, Table $table, array $tables, array $original, string $driver): ?string
     {
         if ($key->name !== null && $this->unwritable($key->name)) {
-            return $this->unwritableReason();
+            return 'has a name that Laravel cannot write';
         }
 
         $missing = array_values(array_diff($key->columns, array_map(fn (Column $column): string => $column->name, $table->columns)));
@@ -512,7 +546,7 @@ final class Translator
         }
 
         // A table with such a name is a problem of its own, and was not read.
-        if (! $this->unwritable($target->name)) {
+        if (! $this->unwritableTable($target->name, $driver)) {
             $missing = array_values(array_diff($key->references, array_map(fn (Column $column): string => $column->name, $target->columns)));
 
             if ($missing !== []) {
@@ -523,6 +557,10 @@ final class Translator
             if (! $this->hasUniqueKey($target, $key->references)
                 && (in_array($driver, ['pgsql', 'sqlsrv'], true) || $this->hasUniqueKey($original[$key->table], $key->references))) {
                 return "references columns of {$key->table} that have no unique or primary key in the file";
+            }
+
+            if (in_array($driver, ['mysql', 'mariadb'], true) && ! $this->hasIndex($target, $key->references)) {
+                return "references columns of {$key->table} that no index in the file starts with";
             }
         }
 
@@ -544,7 +582,8 @@ final class Translator
             $indexed = $index->columns;
             sort($indexed);
 
-            if (in_array($index->kind, ['primary', 'unique'], true) && $indexed === $columns) {
+            // PostgreSQL does not let a key reference a deferrable one.
+            if (in_array($index->kind, ['primary', 'unique'], true) && $index->deferrable === null && $indexed === $columns) {
                 return true;
             }
         }
@@ -567,14 +606,19 @@ final class Translator
         return false;
     }
 
-    /** Laravel splits such a name into two quoted ones. */
-    private function unwritable(string $name): bool
+    /**
+     * Laravel puts table names into its queries unescaped, so such a table
+     * cannot be read, and it splits "a.b" and "a as b" into two names.
+     */
+    private function unwritableTable(string $name, string $driver): bool
     {
-        return str_contains($name, '.') || stripos($name, ' as ') !== false;
+        return str_contains($name, '.') || stripos($name, ' as ') !== false || str_contains($name, "'")
+            || (in_array($driver, ['mysql', 'mariadb'], true) && str_contains($name, '\\'));
     }
 
-    private function unwritableReason(): string
+    /** For columns, indexes and keys: "->" reads as a JSON path and "*" as every column. */
+    private function unwritable(string $name): bool
     {
-        return 'has a dot or " as " in its name, which Laravel cannot write';
+        return str_contains($name, '.') || stripos($name, ' as ') !== false || str_contains($name, '->') || $name === '*';
     }
 }

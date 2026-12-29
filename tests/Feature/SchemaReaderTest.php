@@ -3,7 +3,11 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\PostgresConnection;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\Schema\MySqlBuilder;
+use Illuminate\Database\Schema\PostgresBuilder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Phema\Model\Database;
@@ -82,6 +86,26 @@ function createMigrationsTable(Connection $connection, string $name = 'migration
     ]);
 }
 
+/**
+ * The default facts that any real inspector has to give, here with Laravel's SQL as the value.
+ *
+ * @return array<string, array<string, array{default: ?string, defaultIsExpression: bool}>>
+ */
+function defaultFacts(Connection $connection, string ...$tables): array
+{
+    $facts = [];
+
+    foreach ($tables as $table) {
+        foreach ($connection->getSchemaBuilder()->getColumns($table) as $column) {
+            if (is_string($column['default'])) {
+                $facts[$table][$column['name']] = ['default' => $column['default'], 'defaultIsExpression' => false];
+            }
+        }
+    }
+
+    return $facts;
+}
+
 $plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
 
 foreach ($plan->run as $engine) {
@@ -98,9 +122,11 @@ foreach ($plan->run as $engine) {
                 $table->foreign('user_id')->references('id')->on('users')->onDelete('cascade');
             });
             createMigrationsTable($connection);
-            $index = Make::index('posts_primary', ['id'], 'primary');
+            $index = Make::index('primary', ['id'], 'primary');
+            $facts = defaultFacts($connection, 'users', 'posts');
+            $facts['posts']['title'] = ['default' => 'untitled', 'defaultIsExpression' => false];
 
-            $database = (new SchemaReader)->read($connection, new FakeInspector(indexes: ['posts' => [$index]]), 'migrations');
+            $database = (new SchemaReader)->read($connection, new FakeInspector(indexes: ['posts' => [$index]], columnFacts: $facts), 'migrations');
 
             $posts = tableNamed($database, 'posts');
             [$id, $userId, $title] = $posts->columns;
@@ -120,7 +146,7 @@ foreach ($plan->run as $engine) {
                 ->and($title->name)->toBe('title')
                 ->and($title->nullable)->toBeFalse()
                 ->and($title->type)->toContain('char')
-                ->and($title->default)->toContain('untitled')
+                ->and($title->default)->toBe('untitled')
                 ->and($key->columns)->toBe(['user_id'])
                 ->and($key->table)->toBe('users')
                 ->and($key->references)->toBe(['id'])
@@ -148,7 +174,7 @@ foreach ($plan->run as $engine) {
                     'generated' => 'x', 'stored' => true, 'identity' => 'always', 'collation' => 'c', 'srid' => 4326,
                     'onUpdate' => 'now()', 'invisible' => true, 'enum' => ['a'],
                 ]]],
-                foreignKeyFacts: ['posts' => ['fk_user' => [
+                foreignKeyFacts: $name === null ? [] : ['posts' => [$name => [
                     'onDelete' => null, 'onUpdate' => 'no action', 'deferrable' => 'deferred', 'notValid' => true,
                 ]]],
                 tableFacts: ['posts' => ['comment' => 'Fact', 'engine' => 'E', 'collation' => null]],
@@ -179,10 +205,11 @@ foreach ($plan->run as $engine) {
             $connection->statement('create table app_comments (other_id integer, constraint fk_other foreign key (other_id) references other (id))');
             createMigrationsTable($connection);
 
-            $database = (new SchemaReader)->read($connection, new FakeInspector(problems: [
+            $database = (new SchemaReader)->read($connection, new FakeInspector(columnFacts: defaultFacts($connection, 'posts', 'comments'), problems: [
                 new Problem('index', 'migrations', 'x', 'x'),
                 new Problem('table', null, 'migrations', 'x'),
                 new Problem('view', null, 'migrations', 'x'),
+                new Problem('primary', null, 'migrations', 'x'),
                 new Problem('index', 'posts', 'x', 'x'),
             ]), 'migrations');
 
@@ -212,7 +239,7 @@ foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
                 $connection->statement("create table `{$other->name}`.users (id int primary key)");
                 $connection->statement("create table posts (user_id int, constraint fk_far foreign key (user_id) references `{$other->name}`.users (id))");
 
-                $database = (new SchemaReader)->read($connection, new FakeInspector, 'migrations');
+                $database = (new SchemaReader)->read($connection, new FakeInspector(columnFacts: defaultFacts($connection, 'posts')), 'migrations');
 
                 expect(tableNames($database))->toBe(['posts'])
                     ->and(tableNamed($database, 'posts')->foreignKeys)->toBe([])
@@ -247,6 +274,59 @@ foreach (Engines::only('pgsql')->run as $engine) {
             // The first entry names no schema, which Laravel would still take as the current one.
         }, ['search_path' => '"$user", app, extra']);
     });
+
+    it('does not report the configured migrations table of another schema', function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            $connection->statement('create schema extra');
+            createMigrationsTable($connection, 'extra.migrations');
+
+            $database = (new SchemaReader)->read($connection, new FakeInspector, 'extra.migrations');
+
+            expect($database->problems)->toBe([])
+                ->and($database->migrations)->toHaveCount(3);
+        }, ['search_path' => 'public, extra']);
+    });
+
+    // Laravel releases before the latest 12.x list extension tables; newer ones filter them themselves.
+    it('skips extension tables that Laravel lists, in any schema of the search path', function (string $schema) use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection) use ($schema): void {
+            $connection->statement('create schema if not exists extra');
+            $connection->statement("create extension postgis schema {$schema}");
+            $listing = new class($connection->getPdo(), $connection->getDatabaseName(), '', (array) $connection->getConfig()) extends PostgresConnection
+            {
+                public function getSchemaBuilder(): PostgresBuilder
+                {
+                    $this->useDefaultSchemaGrammar();
+
+                    return new class($this) extends PostgresBuilder
+                    {
+                        public function getTables($schema = null)
+                        {
+                            $tables = array_filter(parent::getTables($schema), fn (array $table): bool => $table['name'] !== 'spatial_ref_sys');
+
+                            foreach (['public', 'extra'] as $owner) {
+                                $exists = $this->connection->scalar('select to_regclass(?) is not null', ["{$owner}.spatial_ref_sys"]);
+
+                                if ($exists && in_array($owner, (array) $schema, true)) {
+                                    $tables[] = [
+                                        'name' => 'spatial_ref_sys', 'schema' => $owner, 'schema_qualified_name' => "{$owner}.spatial_ref_sys",
+                                        'size' => null, 'comment' => null, 'collation' => null, 'engine' => null,
+                                    ];
+                                }
+                            }
+
+                            return array_values($tables);
+                        }
+                    };
+                }
+            };
+
+            $database = (new SchemaReader)->read($listing, new FakeInspector, 'migrations');
+
+            expect($database->tables)->toBe([])
+                ->and($database->problems)->toBe([]);
+        }, ['search_path' => 'public, extra']);
+    })->with(['public', 'extra']);
 
     it('stops when there is no current schema', function () use ($engine) {
         onFreshDatabase($engine, function (Connection $connection): void {
@@ -292,3 +372,186 @@ it('leaves columns of a table whose name Laravel would split unread', function (
             ->and($database->migrations)->toBe([]);
     });
 });
+
+foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
+    it("does not read a table whose name Laravel puts into a query unescaped on {$engine}", function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            $quote = in_array($connection->getDriverName(), ['mysql', 'mariadb'], true) ? '`' : '"';
+            $connection->statement("create table {$quote}we'ird{$quote} (id integer)");
+            $expected = ["we'ird"];
+
+            if ($quote === '`') {
+                // In a quoted string MySQL reads "back\slash" as "backslash".
+                $connection->statement('create table `back\slash` (id integer)');
+                $connection->statement('create table `backslash` (other integer)');
+                $expected = ['back\slash', 'backslash', "we'ird"];
+            }
+
+            $database = (new SchemaReader)->read($connection, new FakeInspector(columnFacts: $quote === '`' ? defaultFacts($connection, 'backslash') : []), 'migrations');
+
+            expect(tableNames($database))->toBe($expected)
+                ->and(tableNamed($database, "we'ird")->columns)->toBe([]);
+
+            if ($quote === '`') {
+                expect(tableNamed($database, 'back\slash')->columns)->toBe([]);
+            }
+        });
+    });
+
+    it("throws for an inspector finding about something that was not read on {$engine}", function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            $connection->statement('create table q (id integer not null)');
+            $read = fn (FakeInspector $inspector): Database => (new SchemaReader)->read($connection, $inspector, 'migrations');
+            $index = Make::index();
+
+            expect(fn () => $read(new FakeInspector(indexes: ['Q' => [$index]])))->toThrow(LogicException::class, 'Inspector::indexes()')
+                ->and(fn () => $read(new FakeInspector(tableFacts: ['other' => []])))->toThrow(LogicException::class, 'Inspector::tableFacts()')
+                ->and(fn () => $read(new FakeInspector(columnFacts: ['other' => []])))->toThrow(LogicException::class, 'Inspector::columnFacts()')
+                ->and(fn () => $read(new FakeInspector(columnFacts: ['q' => ['ID' => []]])))->toThrow(LogicException::class, '[q.ID]')
+                ->and(fn () => $read(new FakeInspector(foreignKeyFacts: ['q' => ['nope' => []]])))->toThrow(LogicException::class, '[q.nope]');
+
+            createMigrationsTable($connection);
+
+            expect($read(new FakeInspector(
+                indexes: ['migrations' => [$index]],
+                columnFacts: ['migrations' => ['id' => []]] + defaultFacts($connection, 'q'),
+            ))->tables)->toHaveCount(1);
+        });
+    });
+
+    it("insists on the default of a column that has one on {$engine}", function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            $connection->statement('create table q (a integer default 1)');
+
+            expect(fn () => (new SchemaReader)->read($connection, new FakeInspector, 'migrations'))
+                ->toThrow(LogicException::class, 'lacks the default of [q.a]')
+                ->and(fn () => (new SchemaReader)->read($connection, new FakeInspector(columnFacts: ['q' => ['a' => ['default' => '1']]]), 'migrations'))
+                ->toThrow(LogicException::class, 'lacks the default of [q.a]');
+        });
+    });
+
+    it("leaves a configured migrations table out, also with its schema, on {$engine}", function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            createMigrationsTable($connection);
+            $schema = match ($connection->getDriverName()) {
+                'sqlite' => 'main',
+                'pgsql' => 'public',
+                default => $connection->getDatabaseName(),
+            };
+
+            $database = (new SchemaReader)->read($connection, new FakeInspector(columnFacts: defaultFacts($connection, 'migrations')), "{$schema}.migrations");
+
+            expect($database->tables)->toBe([])
+                ->and($database->migrations)->toHaveCount(3);
+        });
+    });
+
+    it("drops the primary key problem of the migrations table on {$engine}", function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            createMigrationsTable($connection);
+            $inspector = new FakeInspector(problems: [new Problem('primary', null, 'migrations', 'x')]);
+
+            expect((new SchemaReader)->read($connection, $inspector, 'migrations')->problems)->toBe([]);
+        });
+    });
+
+    if ($engine !== 'sqlite') {
+        continue;
+    }
+
+    it('reports references without columns that do not fit the primary key', function () {
+        onFreshDatabase('sqlite', function (Connection $connection): void {
+            $connection->statement('create table pair (a integer, b integer, primary key (a, b))');
+            $connection->statement('create table q (x integer references pair, y integer references pair)');
+            $connection->statement('create table twice (x integer references pair, foreign key (x) references pair)');
+            $inspector = new FakeInspector(indexes: ['pair' => [Make::index('primary', ['a', 'b'], 'primary')]]);
+
+            expect(problemKeys((new SchemaReader)->read($connection, $inspector, 'migrations')))->toBe([
+                'foreign:q.x>main.pair', 'foreign:q.y>main.pair', 'foreign:twice.x>main.pair', 'foreign:twice.x>main.pair#2',
+            ]);
+        });
+    });
+}
+
+it('resolves names that SQLite keeps as written in references', function () {
+    onFreshDatabase('sqlite', function (Connection $connection): void {
+        $connection->statement('create table users (id integer primary key)');
+        $connection->statement('create table posts (user_id integer references Users(ID), other integer references USERS, foreign key (USER_ID) references uSers (Id) on delete cascade)');
+        $inspector = new FakeInspector(indexes: ['users' => [Make::index('primary', ['id'], 'primary')]]);
+
+        $database = (new SchemaReader)->read($connection, $inspector, 'migrations');
+        $keys = tableNamed($database, 'posts')->foreignKeys;
+
+        expect($database->problems)->toBe([])
+            ->and($keys)->toHaveCount(3)
+            ->and(array_unique(array_column($keys, 'table')))->toBe(['users'])
+            ->and(array_unique(array_merge(...array_column($keys, 'references'))))->toBe(['id'])
+            ->and(array_merge(...array_column($keys, 'columns')))->toEqualCanonicalizing(['user_id', 'user_id', 'other']);
+    });
+});
+
+foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
+    it("takes comments, engine, collations and storage from Laravel on {$engine}", function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            $connection->statement(
+                "create table q (a varchar(10) collate latin1_bin not null comment 'About a', b int as (1) stored) "
+                ."engine=MyISAM default charset=latin1 collate=latin1_bin comment='About q'"
+            );
+
+            $table = (new SchemaReader)->read($connection, new FakeInspector(columnFacts: defaultFacts($connection, 'q')), 'migrations')->tables[0];
+            [$a, $b] = $table->columns;
+
+            expect([$table->comment, $table->engine, $table->collation])->toBe(['About q', 'MyISAM', 'latin1_bin'])
+                ->and([$a->comment, $a->collation])->toBe(['About a', 'latin1_bin'])
+                ->and($b->stored)->toBeTrue();
+        });
+    });
+
+    it("reports a generated column whose storage Laravel cannot tell on {$engine}", function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            $connection->statement('create table q (a int not null, b int generated always as (a) stored invisible)');
+            $facts = defaultFacts($connection, 'q');
+
+            expect(problemKeys((new SchemaReader)->read($connection, new FakeInspector(columnFacts: $facts), 'migrations')))
+                ->toBe(['column:q.b']);
+
+            $facts['q']['b']['stored'] = true;
+            $database = (new SchemaReader)->read($connection, new FakeInspector(columnFacts: $facts), 'migrations');
+
+            expect($database->problems)->toBe([])
+                ->and($database->tables[0]->columns[1]->stored)->toBeTrue();
+        });
+    });
+
+    it("compares the schema of a referenced table with the server's spelling on {$engine}", function () use ($engine) {
+        onFreshDatabase($engine, function (Connection $connection): void {
+            $connection->statement('create table users (id int not null primary key)');
+            $connection->statement('create table posts (user_id int not null, constraint fk foreign key (user_id) references users (id))');
+            // With lower_case_table_names, the configured name differs in case from the one reported.
+            $misspelled = new class($connection->getPdo(), $connection->getDatabaseName(), '', (array) $connection->getConfig()) extends MySqlConnection
+            {
+                public function getSchemaBuilder(): MySqlBuilder
+                {
+                    $this->useDefaultSchemaGrammar();
+
+                    return new class($this) extends MySqlBuilder
+                    {
+                        public function getCurrentSchemaName(): string
+                        {
+                            return strtoupper($this->connection->getDatabaseName());
+                        }
+
+                        public function getTables($schema = null)
+                        {
+                            return parent::getTables($this->connection->getDatabaseName());
+                        }
+                    };
+                }
+            };
+
+            $database = (new SchemaReader)->read($misspelled, new FakeInspector, 'migrations');
+
+            expect($database->problems)->toBe([]);
+        });
+    });
+}

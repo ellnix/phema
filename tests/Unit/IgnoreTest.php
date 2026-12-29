@@ -33,7 +33,7 @@ function blog(): array
     return [
         Make::table('users',
             columns: [Make::column('id', 'bigIncrements', autoIncrement: true), Make::column('name', 'string')],
-            indexes: [Make::index('users_pkey', ['id'], 'primary')],
+            indexes: [Make::index('primary', ['id'], 'primary')],
         ),
         Make::table('posts',
             columns: [
@@ -42,7 +42,7 @@ function blog(): array
                 Make::column('title', 'string'),
             ],
             indexes: [
-                Make::index('posts_pkey', ['id'], 'primary'),
+                Make::index('primary', ['id'], 'primary'),
                 Make::index('posts_title_index', ['title']),
                 Make::index('posts_user_id_index', ['user_id']),
             ],
@@ -117,7 +117,7 @@ it('leaves out problems of every kind by their key', function (string $kind, ?st
     expect(Printed::problems($translation))->toBe([$other->key()])
         ->and($translation->leftOut)->toBe([$problem->key()]);
 })->with([
-    ['table', null], ['column', 'posts'], ['index', 'posts'], ['foreign', 'posts'], ['check', 'posts'],
+    ['table', null], ['primary', null], ['column', 'posts'], ['index', 'posts'], ['foreign', 'posts'], ['check', 'posts'],
     ['option', 'posts'], ['partition', null], ['trigger', 'posts'], ['view', null], ['function', null],
     ['procedure', null], ['sequence', null], ['type', null], ['event', null],
 ]);
@@ -140,17 +140,45 @@ it('reports a table that ignore left without columns', function () {
         ->and(ignoring(['column:posts.a', 'table:posts'], [$table])->problems)->toBe([]);
 });
 
+it('finds an ignored column whose name is doubled in the expression', function (string $name, string $expression) {
+    $table = Make::table(columns: [Make::column($name, 'integer'), Make::column('x', 'integer', generated: $expression)]);
+
+    expect(Printed::problems(ignoring(["column:posts.{$name}"], [$table])))->toBe(['column:posts.x']);
+})->with([
+    ['a"b', '"a""b" + 1'],
+    ['a`b', '`a``b` + 1'],
+    ['a]b', '[a]]b] + 1'],
+]);
+
+it('reports on MySQL and MariaDB a key whose target has no index left that starts with its columns', function (string $driver) {
+    $users = Make::table('users', [Make::column('id', 'bigInteger')], [Make::index('users_id', ['id'])]);
+    $tables = [$users, blog()[1]];
+
+    expect(Printed::problems(ignoring(['index:users.users_id'], $tables, $driver)))
+        ->toBe(['foreign:posts.posts_user_id_foreign']);
+})->with(['mysql', 'mariadb']);
+
+it('does not count a deferrable unique index as the target of a key', function () {
+    $users = Make::table('users',
+        columns: [Make::column('id', 'bigInteger')],
+        indexes: [Make::index('primary', ['id'], 'primary'), Make::index('users_later', ['id'], 'unique', deferrable: 'immediate')],
+    );
+
+    expect(Printed::problems(ignoring(['primary:users'], [$users, blog()[1]], 'pgsql')))
+        ->toBe(['foreign:posts.posts_user_id_foreign']);
+});
+
 it('reports an index or primary key that uses an ignored column', function () {
     $table = Make::table(
         columns: [Make::column('a', 'integer'), Make::column('b', 'integer')],
-        indexes: [Make::index('posts_pkey', ['a', 'b'], 'primary'), Make::index('posts_b', ['b'])],
+        indexes: [Make::index('primary', ['a', 'b'], 'primary'), Make::index('posts_b', ['b'])],
     );
 
     $translation = ignoring(['column:posts.b'], [$table]);
 
-    expect(Printed::problems($translation))->toBe(['index:posts.posts_b', 'index:posts.posts_pkey'])
+    expect(Printed::problems($translation))->toBe(['index:posts.posts_b', 'primary:posts'])
         ->and(Printed::tables($translation)['posts'])->toBe(["integer('a')"])
-        ->and(ignoring(['column:posts.b', 'index:*'], [$table])->problems)->toBe([]);
+        ->and(ignoring(['column:posts.b', 'index:*', 'primary:posts'], [$table])->problems)->toBe([]);
 });
 
 it('reports a foreign key that lost a column, its table or its target', function (string $pattern) {
@@ -163,12 +191,12 @@ it('reports a foreign key that lost a column, its table or its target', function
 })->with(['column:posts.user_id', 'table:users', 'column:users.id']);
 
 it('reports a foreign key whose target lost its unique or primary key', function (string $driver) {
-    $translation = ignoring(['index:users.users_pkey', 'column:users.id', 'column:posts.id', 'index:posts.posts_pkey'], blog(), $driver);
+    $translation = ignoring(['primary:users', 'column:users.id', 'column:posts.id', 'primary:posts'], blog(), $driver);
 
     expect(Printed::problems($translation))->toContain('foreign:posts.posts_user_id_foreign');
 
-    $keyOnly = ignoring(['index:users.users_pkey'], [
-        Make::table('users', [Make::column('id', 'bigInteger')], [Make::index('users_pkey', ['id'], 'primary')]),
+    $keyOnly = ignoring(['primary:users'], [
+        Make::table('users', [Make::column('id', 'bigInteger')], [Make::index('primary', ['id'], 'primary')]),
         blog()[1],
     ], $driver);
 
@@ -178,14 +206,14 @@ it('reports a foreign key whose target lost its unique or primary key', function
 it('accepts another unique index over the same columns, in any order', function () {
     $users = Make::table('users',
         columns: [Make::column('a', 'integer'), Make::column('b', 'integer')],
-        indexes: [Make::index('users_pkey', ['a', 'b'], 'primary'), Make::index('users_b_a', ['b', 'a'], 'unique')],
+        indexes: [Make::index('primary', ['a', 'b'], 'primary'), Make::index('users_b_a', ['b', 'a'], 'unique')],
     );
     $posts = Make::table('posts',
         columns: [Make::column('a', 'integer'), Make::column('b', 'integer')],
         foreignKeys: [Make::foreignKey('f', ['a', 'b'], 'users', ['b', 'a'])],
     );
 
-    expect(ignoring(['index:users.users_pkey'], [$users, $posts], 'pgsql')->problems)->toBe([]);
+    expect(ignoring(['primary:users'], [$users, $posts], 'pgsql')->problems)->toBe([]);
 });
 
 it('copies a key to a column that never was unique, except where no engine could hold one', function () {
@@ -223,12 +251,12 @@ it('counts an index only when it starts with the columns of the key', function (
 it('reports an auto-increment column whose key is ignored', function () {
     $types = new SpellingTypeMap;
 
-    $translation = ignoring(['index:users.users_pkey'], [blog()[0]], types: $types);
+    $translation = ignoring(['primary:users'], [blog()[0]], types: $types);
 
     expect(Printed::problems($translation))->toBe(['column:users.id'])
         ->and($types->asked)->not->toHaveKey('users.id')
         ->and($types->asked['users.name']->indexes)->toBe([])
-        ->and(ignoring(['index:users.users_pkey', 'column:users.id'], [blog()[0]])->problems)->toBe([]);
+        ->and(ignoring(['primary:users', 'column:users.id'], [blog()[0]])->problems)->toBe([]);
 });
 
 it('reports an expression that mentions an ignored column', function (string $expression, bool $isDefault, bool $mentions) {
@@ -260,10 +288,9 @@ it('names unnamed foreign keys on the same column alike in either read order', f
     expect(Printed::tables(ignoring([], $tables))['posts'])
         ->toBe(["unsignedBigInteger('user_id')", "{$key}.onDelete('cascade')", "{$key}.onDelete('set null')"]);
 
-    $first = ignoring(['foreign:posts.user_id>users.id'], $tables);
     $second = ignoring(['foreign:posts.user_id>users.id#2'], $tables);
 
-    expect(Printed::tables($first)['posts'])->toBe(["unsignedBigInteger('user_id')", "{$key}.onDelete('set null')"])
+    expect($second->problems)->toBe([])
         ->and(Printed::tables($second)['posts'])->toBe(["unsignedBigInteger('user_id')", "{$key}.onDelete('cascade')"])
         ->and($second->leftOut)->toBe(['foreign:posts.user_id>users.id#2']);
 })->with([false, true]);
@@ -286,4 +313,25 @@ it('names a composite unnamed key with its columns joined by commas', function (
     );
 
     expect(Printed::problems(ignoring([], [$posts])))->toBe(['foreign:posts.a,b>users.x,y']);
+});
+
+it('drops problems about an ignored table, its primary key included', function () {
+    $translation = ignoring(['table:posts'], [], problems: [new Problem('primary', null, 'posts', 'x')]);
+
+    expect($translation->problems)->toBe([])
+        ->and($translation->leftOut)->toBe(['table:posts']);
+});
+
+it('does not match a primary key with index patterns', function () {
+    $table = Make::table(
+        columns: [Make::column('id', 'integer'), Make::column('a', 'integer')],
+        indexes: [Make::index('primary', ['id'], 'primary'), Make::index('primary', ['a'])],
+    );
+
+    // PostgreSQL can have an index that is really called "primary".
+    expect(Printed::tables(ignoring(['index:posts.primary'], [$table], 'pgsql'))['posts'])
+        ->toBe(["integer('id')", "integer('a')", "primary(['id'])"])
+        ->and(Printed::tables(ignoring(['primary:posts'], [$table], 'pgsql'))['posts'])
+        ->toBe(["integer('id')", "integer('a')", "index(['a'], 'primary')"])
+        ->and(ignoring(['index:*'], [$table], 'pgsql')->leftOut)->toBe(['index:posts.primary']);
 });
