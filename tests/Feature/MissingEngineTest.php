@@ -139,8 +139,9 @@ test('CI fails when a listed engine is unreachable and keeps the error', functio
     ))->toThrow(RuntimeException::class, 'Access denied for user');
 });
 
-test('requesting an unknown engine name throws', function () {
+test('requesting an unknown or empty engine list throws', function () {
     expect(fn () => Engines::only('postgres'))->toThrow(InvalidArgumentException::class, 'Unknown engine [postgres]');
+    expect(fn () => Engines::only())->toThrow(InvalidArgumentException::class, 'At least one engine name is required');
 
     expect(fn () => (new VersionExpectations([]))->serverVersion('postgres'))
         ->toThrow(InvalidArgumentException::class, 'Unknown engine [postgres]');

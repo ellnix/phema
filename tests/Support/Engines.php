@@ -17,6 +17,11 @@ final class Engines
 {
     private static ?EnginePlan $plan = null;
 
+    /**
+     * Resolve this run's engine plan.
+     *
+     * Tests must use only(), which rejects unknown engine names.
+     */
     public static function plan(): EnginePlan
     {
         return self::$plan ??= EngineSelection::fromEnvironment()->plan(self::connectionError(...));
@@ -24,10 +29,16 @@ final class Engines
 
     /**
      * Resolve the engines requested by a test against this run's plan.
+     *
+     * Every engine test must go through this method so unknown names throw.
      */
     public static function only(string ...$engines): EnginePlan
     {
         $engines = array_values(array_unique($engines));
+
+        if ($engines === []) {
+            throw new InvalidArgumentException('At least one engine name is required.');
+        }
 
         foreach ($engines as $engine) {
             if (! in_array($engine, EngineSelection::SUPPORTED, true)) {
