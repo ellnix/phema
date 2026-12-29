@@ -12,7 +12,8 @@ use Phema\Model\Problem;
  * Reads what Laravel's Schema::get*() methods do not tell.
  *
  * Every implementation guarantees that:
- * - only the connection's current schema is read;
+ * - only the connection's current schema is read (tables in other schemas of
+ *   the search path are the reader's to report);
  * - tables are keyed by their name without the connection prefix, and tables
  *   that do not carry the prefix are left out;
  * - objects owned by an extension are left out;
@@ -83,18 +84,6 @@ interface Inspector
     public function tableFacts(Connection $connection): array;
 
     /**
-     * Tables that an extension owns, for callers of Schema::getTables(), which
-     * lists them on Laravel 12: the reader skips them, and the loader's guard
-     * does not let them block a load. Empty on engines without extensions.
-     *
-     * Unlike the other methods, this returns each name as Schema::getTables()
-     * gives it, with any connection prefix.
-     *
-     * @return list<string>
-     */
-    public function extensionTables(Connection $connection): array;
-
-    /**
      * Everything present that the model cannot hold. This is what stops a
      * dump from losing something silently, so the implementer guarantees that
      * it reports every table option, column attribute, index feature,
@@ -104,8 +93,10 @@ interface Inspector
      * - a whole object kind, such as views, triggers and check constraints;
      * - any kind or keyword it does not recognise: unknown means problem.
      *
-     * Foreign keys into another schema or an unprefixed table are the reader's
-     * to report, so they are left out here.
+     * Objects that belong to no table (views, functions, types, sequences)
+     * are reported whatever their prefix, with their name verbatim. Foreign
+     * keys into another schema or an unprefixed table are the reader's to
+     * report, so they are left out here.
      *
      * Each problem has a key of its own; see Problem. Nothing is filtered by
      * the "ignore" config here.

@@ -32,11 +32,6 @@ final class FakeInspector implements Inspector
         return [];
     }
 
-    public function extensionTables(Connection $connection): array
-    {
-        return [];
-    }
-
     public function problems(Connection $connection): array
     {
         return [];
