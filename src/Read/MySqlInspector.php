@@ -10,21 +10,21 @@ use Illuminate\Database\MySqlConnection;
 use LogicException;
 use Phema\Model\Index;
 use Phema\Model\Problem;
+use Phema\MySqlTransport;
 use RuntimeException;
 use UnexpectedValueException;
 
 /**
  * Reads MySQL and MariaDB catalogs. What a server reports depends on the server,
  * so it is asked with isMaria(), never read from the driver name. Every public
- * method reads with an empty sql_mode, which the modes would otherwise change
- * the quoting of, and restores the session's.
+ * method reads over utf8mb4 and with an empty sql_mode, since some modes change
+ * the quoting, and restores the session's settings.
  *
  * @phpstan-type Row array<string, mixed>
  * @phpstan-type ColumnRow array{table: string, name: string, type: string, dataType: string, charset: ?string,
  *     collation: ?string, default: ?string, expression: bool, generated: ?string, stored: bool, autoIncrement: bool,
  *     onUpdate: ?string, invisible: bool, srid: ?int, enum: ?list<string>, comment: string, unknown: string, period: bool,
  *     nullable: bool, garbled: bool}
- * @phpstan-type Session array{mode: string, charset: string}
  */
 final class MySqlInspector implements Inspector
 {
@@ -62,10 +62,9 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * @param  Session  $session
      * @return array<string, array<string, array{type?: string, default: ?string, defaultIsExpression: bool, autoIncrement: bool, generated: ?string, stored: bool, collation: ?string, srid: ?int, onUpdate: ?string, invisible: bool, enum: ?list<string>}>>
      */
-    private function readColumnFacts(MySqlConnection $connection, array $session): array
+    private function readColumnFacts(MySqlConnection $connection): array
     {
         $tables = $this->baseTables($connection);
         $columns = $this->columns($connection, $tables);
@@ -151,28 +150,23 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * @param  Session  $session
      * @return list<Problem>
      */
-    private function readProblems(MySqlConnection $connection, array $session): array
+    private function readProblems(MySqlConnection $connection): array
     {
         $tables = $this->baseTables($connection);
-        $definitions = [];
-
-        foreach (array_keys($tables) as $table) {
-            $definitions[$table] = $this->definition($connection, (string) $table);
-        }
-
+        $definitions = $this->definitions($connection, $tables);
         $this->assertNothingHidden($connection, $tables, $definitions);
 
         return [
             ...$this->readIndexes($connection)[1],
-            ...$this->columnProblems($connection, $tables, $definitions, $session),
+            ...$this->columnProblems($connection, $tables, $definitions),
             ...$this->tableProblems($connection),
             ...$this->definitionProblems($tables, $definitions),
             ...$this->constraintProblems($connection, $tables, $definitions),
             ...$this->foreignKeyProblems($connection, $tables),
             ...$this->partitionProblems($connection, $tables),
+            ...$this->hiddenKeyProblems($connection, $tables),
             ...$this->objectProblems($connection),
         ];
     }
@@ -183,20 +177,15 @@ final class MySqlInspector implements Inspector
     private function readIndexes(MySqlConnection $connection): array
     {
         $tables = $this->baseTables($connection);
-        $extra = $connection->isMaria() ? 'ignored' : 'is_visible as visible, expression';
-        $rows = $this->inTables($connection, $tables, $this->select($connection,
-            'select table_name as table_name, index_name as name, non_unique as non_unique, column_name as column_name, '
-            ."collation as direction, sub_part as prefix, index_type as type, {$extra} from information_schema.statistics "
-            .'where table_schema = ? order by table_name, index_name, seq_in_index'));
         $groups = [];
 
-        foreach ($rows as $row) {
+        foreach ($this->statistics($connection, $tables) as $row) {
             $groups[$this->text($row, 'table_name')][$this->text($row, 'name')][] = $row;
         }
 
         $indexes = [];
         $problems = [];
-        $definitions = [];
+        $definitions = $this->definitions($connection, array_intersect_key($tables, $groups));
 
         foreach ($groups as $table => $byName) {
             $table = (string) $table;
@@ -223,17 +212,12 @@ final class MySqlInspector implements Inspector
                     $reason ??= $this->partProblem($part, $type, $connection->isMaria());
                 }
 
-                if ($reason === null && ($type === 'FULLTEXT' || $type === 'VECTOR')) {
-                    $definitions[$table] ??= $this->definition($connection, $table);
-                    $reason = match (true) {
-                        $type === 'FULLTEXT' => $definitions[$table]->hasParser($name)
-                            ? 'uses a full-text parser, which the schema builder cannot express'
-                            : null,
-                        // Only MariaDbGrammar creates a vector index.
-                        $connection->getDriverName() !== 'mariadb' => 'is a vector index, which only the mariadb driver can create',
-                        default => $this->vectorProblem($definitions[$table], $name),
-                    };
+                // Only MariaDbGrammar creates a vector index.
+                if ($type === 'VECTOR' && $connection->getDriverName() !== 'mariadb') {
+                    $reason ??= 'is a vector index, which only the mariadb driver can create';
                 }
+
+                $reason ??= $this->keyProblem($definitions[$table], $name);
 
                 if ($reason !== null) {
                     $problems[] = $primary
@@ -278,39 +262,77 @@ final class MySqlInspector implements Inspector
         };
     }
 
-    private function vectorProblem(MySqlDefinition $definition, string $index): ?string
+    /**
+     * What the definition of an index holds beyond the catalog, such as a
+     * full-text parser.
+     */
+    private function keyProblem(MySqlDefinition $definition, string $key): ?string
     {
-        // What vectorIndex() creates; a server default is not the same.
-        return preg_match("/^\\(`(?:[^`]|``)*`\\) `M`='?6'? `DISTANCE`='?cosine'?(?: COMMENT '.*')?$/", $definition->keys()[$index] ?? '') === 1
-            ? null
-            : 'has vector options other than the ones vectorIndex() creates';
+        $line = $definition->keys()[$key] ?? '';
+
+        if ($definition->isVector($key)) {
+            // Exactly what vectorIndex() creates; the server's defaults are not the same.
+            $line = (string) preg_replace("/ `M`='?6'? `DISTANCE`='?cosine'?/", '', $line, -1, $found);
+
+            if ($found === 0) {
+                return 'has vector options other than the ones vectorIndex() creates';
+            }
+        }
+
+        return $this->unknownReason($definition->unknownInKey($line));
     }
 
     /**
-     * A user without the privileges sees no foreign keys in MariaDB's catalog,
-     * which would leave them out without a word.
+     * @param  list<string>  $unknown
+     */
+    private function unknownReason(array $unknown): ?string
+    {
+        return $unknown === [] ? null : 'has ['.implode(' ', $unknown).'], which the schema builder cannot express';
+    }
+
+    /**
+     * A user without the privileges gets less from the catalogs than the
+     * definition shows, and the dump would leave that out without a word.
      *
      * @param  array<string, Row>  $tables
      * @param  array<array-key, MySqlDefinition>  $definitions
      */
     private function assertNothingHidden(MySqlConnection $connection, array $tables, array $definitions): void
     {
-        $listed = [];
+        $listed = [
+            'columns' => array_map(fn (array $column): array => [$column['table'], $column['name']], $this->columns($connection, $tables)),
+            'indexes' => array_map(fn (array $row): array => [$this->text($row, 'table_name'), $this->text($row, 'name')], $this->statistics($connection, $tables)),
+            'foreign keys and checks' => array_map(
+                fn (array $row): array => [$this->text($row, 'table_name'), $this->text($row, 'name')],
+                [...$this->foreignKeys($connection, $tables), ...$this->checks($connection, $tables)],
+            ),
+        ];
 
-        foreach ($this->foreignKeys($connection, $tables) as $row) {
-            $listed[$this->text($row, 'table_name')][] = $this->text($row, 'name');
-        }
+        foreach ($listed as $what => $pairs) {
+            $names = [];
 
-        foreach ($definitions as $table => $definition) {
-            $hidden = array_diff($definition->foreignKeys(), $listed[$table] ?? []);
+            foreach ($pairs as [$table, $name]) {
+                $names[$table][] = $name;
+            }
 
-            if ($hidden !== []) {
-                throw new RuntimeException("The catalog hides foreign keys of [{$table}] from this user. Dump with a user that also has the REFERENCES or SHOW VIEW privilege.");
+            foreach ($definitions as $table => $definition) {
+                $written = array_keys(match ($what) {
+                    'columns' => $definition->columns(),
+                    'indexes' => $definition->keys(),
+                    default => $definition->constraints(),
+                });
+
+                if (array_diff(array_map(strval(...), $written), $names[$table] ?? []) !== []) {
+                    throw new RuntimeException("The catalog hides {$what} of the table [{$table}] from this user. "
+                        .'Dump with a user that also has the REFERENCES or SHOW VIEW privilege.');
+                }
             }
         }
     }
 
     /**
+     * Columns, constraints and table options; indexes are judged with indexes().
+     *
      * @param  array<string, Row>  $tables
      * @param  array<array-key, MySqlDefinition>  $definitions
      * @return list<Problem>
@@ -323,34 +345,82 @@ final class MySqlInspector implements Inspector
             $table = (string) $table;
 
             foreach ($definition->columns() as $name => $line) {
-                foreach ($definition->unknownOptions($line) as $option) {
-                    $problems[] = new Problem('column', $table, (string) $name, "has [{$option}], which the schema builder cannot express");
+                $reason = $this->unknownReason($definition->unknownInColumn($line));
+
+                if ($reason !== null) {
+                    $problems[] = new Problem('column', $table, (string) $name, $reason);
                 }
             }
 
-            foreach ($definition->keys() as $name => $line) {
-                $vector = $definition->contains("VECTOR KEY {$this->quote((string) $name)} (");
+            foreach ($definition->constraints() as $name => $line) {
+                $reason = $this->unknownReason($definition->unknownInConstraint($line));
 
-                // vectorProblem() judges the options of a vector index.
-                foreach (array_diff($definition->unknownOptions($line), $vector ? ['M', 'DISTANCE'] : []) as $option) {
-                    $reason = "has [{$option}], which the schema builder cannot express";
-                    $problems[] = $name === 'PRIMARY'
-                        ? new Problem('primary', null, $table, $reason)
-                        : new Problem('index', $table, (string) $name, $reason);
+                if ($reason !== null) {
+                    $kind = str_starts_with($line, 'FOREIGN KEY') ? 'foreign' : 'check';
+                    $problems[] = new Problem($kind, $table, (string) $name, $reason);
                 }
+            }
+
+            foreach ($definition->unknownLines() as $position => $line) {
+                $problems[] = new Problem('constraint', $table, (string) ($position + 1), 'has the line ['.trim($line, ' ,').'], which is not recognised');
             }
 
             // tableProblems() judges what the catalog lists, under the same names.
             $listed = array_map(strval(...), array_keys($this->options($this->nullableText($tables[$table], 'options') ?? '')));
-            $known = ['engine', 'auto_increment', 'default charset', 'collate', 'comment', ...$listed];
 
             // Aria writes this default out; another value is listed in create_options.
             if (strcasecmp($this->text($tables[$table], 'engine'), 'Aria') === 0) {
-                $known[] = 'page_checksum';
+                $listed[] = 'page_checksum';
             }
 
-            foreach (array_diff($definition->tableOptions(), $known) as $option) {
+            foreach ($definition->unknownTableOptions($listed) as $option) {
                 $problems[] = new Problem('option', $table, $option, "has the table option {$option}, which the schema builder cannot express");
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * With this setting off, MySQL leaves the primary key it generated out of
+     * every catalog and definition.
+     *
+     * @param  array<string, Row>  $tables
+     * @return list<Problem>
+     */
+    private function hiddenKeyProblems(MySqlConnection $connection, array $tables): array
+    {
+        if ($connection->isMaria()) {
+            return [];
+        }
+
+        $variable = 'show_gipk_in_create_table_and_information_schema';
+        $rows = $this->select($connection, "show variables like '{$variable}'", scoped: false);
+
+        if (($rows[0]['value'] ?? 'ON') === 'ON') {
+            return [];
+        }
+
+        $connection->statement("set session {$variable} = on");
+
+        try {
+            $all = $this->columns($connection, $tables);
+        } finally {
+            $connection->statement("set session {$variable} = off");
+        }
+
+        $seen = [];
+
+        foreach ($this->columns($connection, $tables) as $column) {
+            $seen[$column['table']][$column['name']] = true;
+        }
+
+        $problems = [];
+
+        foreach ($all as $column) {
+            if (! isset($seen[$column['table']][$column['name']])) {
+                $problems[] = new Problem('primary', null, $column['table'], 'is generated by the server and hidden; '
+                    ."set {$variable} to ON to dump it");
             }
         }
 
@@ -360,13 +430,11 @@ final class MySqlInspector implements Inspector
     /**
      * @param  array<string, Row>  $tables
      * @param  array<array-key, MySqlDefinition>  $definitions
-     * @param  Session  $session
      * @return list<Problem>
      */
-    private function columnProblems(MySqlConnection $connection, array $tables, array $definitions, array $session): array
+    private function columnProblems(MySqlConnection $connection, array $tables, array $definitions): array
     {
         $problems = [];
-        $strict = str_contains($session['mode'], 'STRICT_');
 
         foreach ($this->columns($connection, $tables) as $column) {
             ['table' => $table, 'name' => $name] = $column;
@@ -388,21 +456,9 @@ final class MySqlInspector implements Inspector
                 $problems[] = $problem('is an enum or set of the binary character set, which the schema builder cannot express');
             }
 
-            if ($strict && ! $this->isImpliedZeroDefault($connection, $column) && $this->isRefusedDate($column, $session['mode'])) {
-                $problems[] = $problem("has the default {$column['default']}, which the sql_mode of this connection refuses");
-            }
-
-            if ($this->mayBeIncomplete($column)) {
-                // MariaDB shows a literal of a NOT NULL column nowhere in full.
-                if ($connection->isMaria() && ! $column['nullable']) {
-                    $problems[] = $problem('has a default with "?", which the catalog also shows for characters such as emoji');
-                } elseif ($session['charset'] !== 'utf8mb4') {
-                    $stored = $this->storedDefaults($connection, $table, [$column])[$name] ?? '';
-
-                    if (preg_match('/[\x{10000}-\x{10FFFF}]/u', $stored) === 1) {
-                        $problems[] = $problem('has a default with characters that the connection charset cannot carry; connect with utf8mb4');
-                    }
-                }
+            // MariaDB shows a literal of a NOT NULL column nowhere in full.
+            if ($connection->isMaria() && ! $column['nullable'] && $this->mayBeIncomplete($column)) {
+                $problems[] = $problem('has a default with "?", which the catalog also shows for characters such as emoji');
             }
 
             if ($column['unknown'] !== '') {
@@ -696,7 +752,8 @@ final class MySqlInspector implements Inspector
             ."collation(convert('a' using {$charset})) as collation", scoped: false)[0];
 
         if ($collation === '') {
-            return [$engine, $this->text($named, 'collation')];
+            // What "utf8" stands for differs between servers, so such a table names its collation.
+            return [$engine, strcasecmp($charset, 'utf8') === 0 ? '' : $this->text($named, 'collation')];
         }
 
         return [$engine, (string) preg_replace('/^utf8_/', $this->text($named, 'charset').'_', $collation)];
@@ -979,20 +1036,6 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * @param  ColumnRow  $column
-     */
-    private function isRefusedDate(array $column, string $mode): bool
-    {
-        if ($column['expression'] || $column['default'] === null || ! in_array($column['dataType'], ['date', 'datetime', 'timestamp'], true)) {
-            return false;
-        }
-
-        return str_starts_with($column['default'], '0000-00-00')
-            ? str_contains($mode, 'NO_ZERO_DATE')
-            : preg_match('/^\d{4}-(?:00-|\d\d-00)/', $column['default']) === 1 && str_contains($mode, 'NO_ZERO_IN_DATE');
-    }
-
-    /**
      * The literal defaults as the server applies them. MySQL writes them in the
      * table definition; MariaDB only hands them out through DEFAULT(), which an
      * outer join answers without reading data, for columns that may be null.
@@ -1036,6 +1079,35 @@ final class MySqlInspector implements Inspector
         }
 
         return $defaults;
+    }
+
+    /**
+     * @param  array<string, Row>  $tables
+     * @return array<array-key, MySqlDefinition>
+     */
+    private function definitions(MySqlConnection $connection, array $tables): array
+    {
+        $definitions = [];
+
+        foreach (array_keys($tables) as $table) {
+            $definitions[$table] = $this->definition($connection, (string) $table);
+        }
+
+        return $definitions;
+    }
+
+    /**
+     * @param  array<string, Row>  $tables
+     * @return list<Row>
+     */
+    private function statistics(MySqlConnection $connection, array $tables): array
+    {
+        $extra = $connection->isMaria() ? 'ignored' : 'is_visible as visible, expression';
+
+        return $this->inTables($connection, $tables, $this->select($connection,
+            'select table_name as table_name, index_name as name, non_unique as non_unique, column_name as column_name, '
+            ."collation as direction, sub_part as prefix, index_type as type, {$extra} from information_schema.statistics "
+            .'where table_schema = ? order by table_name, index_name, seq_in_index'));
     }
 
     private function definition(MySqlConnection $connection, string $table): MySqlDefinition
@@ -1170,7 +1242,7 @@ final class MySqlInspector implements Inspector
     /**
      * @template T
      *
-     * @param  Closure(MySqlConnection, Session): T  $read
+     * @param  Closure(MySqlConnection): T  $read
      * @return T
      */
     private function reading(Connection $connection, Closure $read): mixed
@@ -1179,29 +1251,16 @@ final class MySqlInspector implements Inspector
             throw new LogicException('MySqlInspector needs a MySQL or MariaDB connection.');
         }
 
-        $row = $this->select($connection, 'select @@session.sql_mode as mode, @@session.character_set_results as charset', scoped: false)[0];
-        $session = ['mode' => $this->text($row, 'mode'), 'charset' => $this->nullableText($row, 'charset') ?? 'binary'];
+        return MySqlTransport::utf8mb4($connection, function () use ($connection, $read): mixed {
+            $mode = $this->text($this->select($connection, 'select @@session.sql_mode as mode', scoped: false)[0], 'mode');
+            $connection->statement("set session sql_mode = ''");
 
-        // Any other charset changes names, comments and defaults on their way here.
-        if (! in_array($session['charset'], ['utf8mb4', 'utf8mb3', 'utf8'], true)) {
-            throw new RuntimeException("The connection reads results as {$session['charset']}; set its charset to utf8mb4.");
-        }
-
-        // MySQL can be told to hide the primary key it generates.
-        $gipk = $connection->isMaria() ? [] : $this->select($connection,
-            "show variables like 'show\\_gipk\\_in\\_create\\_table\\_and\\_information\\_schema'", scoped: false);
-
-        if (($gipk[0]['value'] ?? 'ON') !== 'ON') {
-            throw new RuntimeException('The server hides generated primary keys; set show_gipk_in_create_table_and_information_schema to ON.');
-        }
-
-        $connection->statement("set session sql_mode = ''");
-
-        try {
-            return $read($connection, $session);
-        } finally {
-            $connection->statement('set session sql_mode = ?', [$session['mode']]);
-        }
+            try {
+                return $read($connection);
+            } finally {
+                $connection->statement('set session sql_mode = ?', [$mode]);
+            }
+        });
     }
 
     private function supportsEngine(string $engine): bool

@@ -9,6 +9,7 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\Schema\Blueprint;
+use Phema\MySqlTransport;
 use Phema\PhemaSchema;
 use Throwable;
 
@@ -43,7 +44,7 @@ final readonly class Loader
                 if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
                     $connection->transaction($load);
                 } else {
-                    $this->withExplicitTimestamps($connection, $load);
+                    MySqlTransport::utf8mb4($connection, fn () => $this->withExplicitTimestamps($connection, $load));
                 }
             });
         } finally {
