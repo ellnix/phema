@@ -29,6 +29,8 @@ foreach ($plan->run as $engine) {
         'the second' => ['create table a (x integer); creat table b (x integer); create table c (x integer)'],
         'the last' => ['create table a (x integer); create table b (x integer); creat table c (x integer)'],
         'one that only fails when run' => ['create table a (x integer); create table a (x integer);'],
+        // exec() on MySQL keeps quiet only after a statement that returns rows.
+        'one after a statement that returns rows' => ['select 1; creat table a (x integer)'],
     ]);
 
     it("runs every statement of a script on {$engine}", function () use ($engine) {

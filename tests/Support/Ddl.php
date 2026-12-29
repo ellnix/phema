@@ -23,8 +23,8 @@ final class Ddl
             return;
         }
 
-        // pdo_mysql's exec() keeps quiet about every statement but the first: each result has to be
-        // asked for, and only an emulated prepare takes several statements at once.
+        // pdo_mysql's exec() swallows errors that follow a statement returning rows. Asking for each
+        // result shows them, and only an emulated prepare takes several statements at once.
         $emulated = $pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES);
         $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, true);
 
