@@ -75,6 +75,11 @@ final readonly class SchemaFile
         }
 
         $target = $directory.DIRECTORY_SEPARATOR.basename($resolvedTarget === false ? $path : $resolvedTarget);
+
+        if ($resolvedTarget !== false && (($mode & 0222) === 0 || ! is_writable($target))) {
+            throw new RuntimeException("Phema schema file [{$path}] is not writable; the existing file was not changed.");
+        }
+
         $temporary = @tempnam($directory, basename($target));
 
         if ($temporary === false || dirname($temporary) !== $directory) {

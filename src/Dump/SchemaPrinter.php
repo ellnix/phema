@@ -52,13 +52,15 @@ final readonly class SchemaPrinter
                     $lines[] = '';
                 }
 
+                $create = '        Schema::create('.$this->literal->export($table->name).', function (Blueprint $table)';
+
                 if ($table->lines === []) {
-                    $lines[] = '        Schema::create('.$this->literal->export($table->name).', function (Blueprint $table) {});';
+                    $lines[] = $create.' {});';
 
                     continue;
                 }
 
-                $lines[] = '        Schema::create('.$this->literal->export($table->name).', function (Blueprint $table) {';
+                $lines[] = $create.' {';
 
                 foreach ($table->lines as $chain) {
                     $line = '            $table';
