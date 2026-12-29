@@ -13,8 +13,17 @@ final class DatabaseNotEmpty extends RuntimeException
      */
     public function __construct(array $tables)
     {
-        $names = implode(', ', $tables);
+        $count = count($tables);
+        $noun = $count === 1 ? 'table' : 'tables';
+        $names = implode(', ', array_slice($tables, 0, 3));
 
-        parent::__construct("Phema will not load into a database that already contains tables [{$names}]. Use --force to override this guard.");
+        if ($count > 3) {
+            $names .= ', ...';
+        }
+
+        parent::__construct(
+            "Phema will not load into a database that already contains {$count} {$noun} [{$names}]. "
+            .'Use --force to override this guard.'
+        );
     }
 }

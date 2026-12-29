@@ -12,6 +12,7 @@ use Phema\Load\DatabaseNotEmpty;
 use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use Phema\Read\ExtensionTables;
+use RuntimeException;
 
 final class LoadCommand extends Command
 {
@@ -32,54 +33,111 @@ final class LoadCommand extends Command
 
     public function handle(): int
     {
-        $schema = $this->schemaFile->load();
-        $database = $this->option('database');
-        $connection = $this->migrator->resolveConnection(is_string($database) ? $database : '');
+        try {
+            $schema = $this->schemaFile->load();
+            $database = $this->option('database');
+            $connection = $this->migrator->resolveConnection(is_string($database) ? $database : '');
+            $beforeTables = $this->guard($connection, $this->option('force') === true);
 
-        $this->guard($connection, $this->option('force') === true);
-        $this->loader->load($connection, $schema);
+            [$repositoryExists, $beforeRan] = $this->migrator->usingConnection(
+                $connection->getNameWithReadWriteType(),
+                function (): array {
+                    $repository = $this->migrator->getRepository();
+                    $exists = $repository->repositoryExists();
 
-        $this->components->info('Schema loaded.');
+                    return [$exists, $exists ? $repository->getRan() : []];
+                },
+            );
 
-        return self::SUCCESS;
+            $this->loader->load($connection, $schema);
+
+            $created = count(array_diff($this->tableNames($connection), $beforeTables)) - ($repositoryExists ? 0 : 1);
+            $afterRan = $this->migrator->usingConnection(
+                $connection->getNameWithReadWriteType(),
+                fn (): array => $this->migrator->getRepository()->getRan(),
+            );
+            $recorded = count(array_diff($afterRan, $beforeRan));
+            $path = config('phema.schema_file', 'database/schema.php');
+            $path = is_string($path) ? $path : 'database/schema.php';
+
+            $this->components->info(sprintf(
+                'Loaded [%s]: %d %s created and %d %s recorded.',
+                $path,
+                $created,
+                $created === 1 ? 'table' : 'tables',
+                $recorded,
+                $recorded === 1 ? 'migration' : 'migrations',
+            ));
+
+            return self::SUCCESS;
+        } catch (RuntimeException $error) {
+            $this->components->error($error->getMessage());
+
+            return self::FAILURE;
+        }
     }
 
-    private function guard(Connection $connection, bool $force): void
+    /**
+     * @return list<string>
+     */
+    private function guard(Connection $connection, bool $force): array
     {
-        $currentSchema = null;
-
-        if ($connection->getDriverName() === 'pgsql') {
-            $currentSchema = $connection->scalar('select current_schema()', [], false);
-
-            if (! is_string($currentSchema)) {
-                throw LoadFailed::currentSchema();
-            }
-        }
-
-        $extensionTables = $this->extensionTables->in($connection);
-        $tables = array_values(array_filter(
-            $connection->getSchemaBuilder()->getTables($currentSchema),
-            static fn (array $table): bool => ! in_array($table['schema_qualified_name'], $extensionTables, true),
-        ));
+        $tables = $this->tables($connection);
+        $names = array_column($tables, 'schema_qualified_name');
 
         if (! $force && $tables !== []) {
-            throw new DatabaseNotEmpty(array_column($tables, 'schema_qualified_name'));
+            throw new DatabaseNotEmpty($names);
         }
 
         $prefix = $connection->getTablePrefix();
 
-        if ($prefix === '') {
-            return;
-        }
-
-        $unprefixed = array_filter(
-            $tables,
-            static fn (array $table): bool => ! str_starts_with($table['name'], $prefix),
-        );
-
-        if ($unprefixed !== []) {
+        if ($prefix !== '') {
+            $unprefixed = array_filter(
+                $tables,
+                static fn (array $table): bool => ! str_starts_with($table['name'], $prefix),
+            );
             $count = count($unprefixed);
-            $this->components->info("Left {$count} tables without the [{$prefix}] prefix untouched.");
+
+            if ($count > 0) {
+                $noun = $count === 1 ? 'table' : 'tables';
+                $this->components->info("Left {$count} {$noun} without the [{$prefix}] prefix untouched.");
+            }
         }
+
+        return $names;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function tableNames(Connection $connection): array
+    {
+        return array_column($this->tables($connection), 'schema_qualified_name');
+    }
+
+    /**
+     * @return list<array{name: string, schema: string|null, schema_qualified_name: string}>
+     */
+    private function tables(Connection $connection): array
+    {
+        $driver = $connection->getDriverName();
+        $schema = null;
+
+        if ($driver === 'pgsql') {
+            $schema = $connection->scalar('select current_schema()', [], false);
+
+            if (! is_string($schema)) {
+                throw LoadFailed::currentSchema();
+            }
+        } elseif (in_array($driver, ['mysql', 'mariadb'], true)) {
+            $schema = $connection->getDatabaseName();
+        }
+
+        $extensionTables = $this->extensionTables->in($connection);
+
+        return array_values(array_filter(
+            $connection->getSchemaBuilder()->getTables($schema),
+            static fn (array $table): bool => ! in_array($table['schema_qualified_name'], $extensionTables, true),
+        ));
     }
 }

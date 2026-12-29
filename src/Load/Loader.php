@@ -46,7 +46,6 @@ final readonly class Loader
                 }
             });
         } finally {
-            LoadBlueprint::clearDeferred();
             LoadBlueprint::restoreDeferred($outerDeferred);
 
             if ($previousBinding === null) {

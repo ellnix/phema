@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Phema\Load\DatabaseNotEmpty;
-use Phema\Load\LoadFailed;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\TestDatabase;
 
@@ -26,10 +25,13 @@ foreach ($plan->run as $engine) {
             });
             DB::connection($database->connection)->table('owners')->insert(['value' => 'keep']);
 
-            expect(fn () => Artisan::call('phema:load', ['--database' => $database->connection]))
-                ->toThrow(DatabaseNotEmpty::class, '--force');
+            $exit = Artisan::call('phema:load', ['--database' => $database->connection]);
 
-            expect(DB::connection($database->connection)->table('owners')->value('value'))->toBe('keep')
+            expect($exit)->toBe(1)
+                ->and(Artisan::output())->toContain('Phema will not load into a database')
+                ->toContain('--force')
+                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse()
+                ->and(DB::connection($database->connection)->table('owners')->value('value'))->toBe('keep')
                 ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeFalse()
                 ->and(Schema::connection($database->connection)->hasTable('migrations'))->toBeFalse();
         } finally {
@@ -60,6 +62,8 @@ foreach ($plan->run as $engine) {
                 ->map(fn (object $row): array => (array) $row)->all();
 
             expect($exit)->toBe(0)
+                ->and(Artisan::output())->toContain('load_schema.php')
+                ->toContain('2 tables created and 1 migration recorded')
                 ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue()
                 ->and(Schema::connection($database->connection)->getForeignKeys('load_children'))->toHaveCount(1)
                 ->and($rows)->toBe([
@@ -71,74 +75,190 @@ foreach ($plan->run as $engine) {
             TestDatabase::dropAll([$database]);
         }
     });
+
+    test("{$engine}: an empty database loads without --force despite neighbouring tables", function () use ($engine) {
+        $databases = [];
+
+        try {
+            $target = $databases[] = TestDatabase::fresh($engine, 'a');
+            $neighbour = $databases[] = TestDatabase::fresh($engine, 'b');
+            config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
+            Schema::connection($neighbour->connection)->create('neighbour_table', function (Blueprint $table): void {
+                $table->bigIncrements('id');
+            });
+
+            if ($engine === 'pgsql') {
+                DB::connection($target->connection)->statement('create schema other_schema');
+                DB::connection($target->connection)->statement('create table other_schema.neighbour_table (id integer primary key)');
+            }
+
+            $exit = Artisan::call('phema:load', ['--database' => $target->connection]);
+
+            expect($exit)->toBe(0)
+                ->and(Artisan::output())->toContain('load_schema.php')
+                ->toContain('2 tables created and 2 migrations recorded')
+                ->and(Schema::connection($target->connection)->hasTable('load_parents'))->toBeTrue()
+                ->and(Schema::connection($target->connection)->hasTable('neighbour_table'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll($databases);
+        }
+    });
 }
 
-test('a view alone does not block phema:load', function () {
-    $database = TestDatabase::fresh('sqlite');
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('a view alone does not block phema:load', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
 
-    try {
-        config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
-        DB::connection($database->connection)->statement('create view lone_view as select 1 as value');
+        try {
+            config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
+            DB::connection($database->connection)->statement('create view lone_view as select 1 as value');
 
-        expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(0)
-            ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue();
-    } finally {
-        TestDatabase::dropAll([$database]);
-    }
-});
+            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(0)
+                ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
 
-test('PostgreSQL extension-owned tables do not block phema:load', function () {
-    $database = TestDatabase::fresh('pgsql');
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('PostgreSQL extension-owned tables do not block phema:load', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
 
-    try {
-        config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
-        DB::connection($database->connection)->statement('create extension if not exists postgis');
+        try {
+            config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
+            DB::connection($database->connection)->statement('create extension if not exists postgis');
 
-        expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(0)
-            ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue();
-    } finally {
-        TestDatabase::dropAll([$database]);
-    }
-});
+            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(0)
+                ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
 
-test('phema:load reports a null PostgreSQL current schema', function () {
-    $database = TestDatabase::fresh('pgsql');
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('phema:load reports a null PostgreSQL current schema', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
 
-    try {
-        config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
-        DB::connection($database->connection)->statement('set session search_path to phema_missing_schema');
+        try {
+            config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
+            DB::connection($database->connection)->statement('set session search_path to phema_missing_schema');
 
-        expect(fn () => Artisan::call('phema:load', ['--database' => $database->connection]))
-            ->toThrow(LoadFailed::class, 'current_schema() is null');
-        expect(Schema::connection($database->connection)->hasTable('load_parents'))->toBeFalse();
-    } finally {
-        TestDatabase::dropAll([$database]);
-    }
-});
+            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(1)
+                ->and(Artisan::output())->toContain('current_schema() is null')
+                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse();
+            expect(Schema::connection($database->connection)->hasTable('load_parents'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
 
-test('--force reports unprefixed tables and leaves them untouched', function () {
-    $database = TestDatabase::fresh('sqlite');
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('--force reports unprefixed tables and leaves them untouched', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
 
-    try {
-        config([
-            'phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php',
-            "database.connections.{$database->connection}.prefix" => 'tenant_',
-        ]);
-        DB::purge($database->connection);
-        DB::connection($database->connection)->statement('create table other_owners (id integer primary key)');
-        DB::connection($database->connection)->insert('insert into other_owners (id) values (1)');
+        try {
+            config([
+                'phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php',
+                "database.connections.{$database->connection}.prefix" => 'tenant_',
+            ]);
+            DB::purge($database->connection);
+            DB::connection($database->connection)->statement('create table other_owners (id integer primary key)');
+            DB::connection($database->connection)->insert('insert into other_owners (id) values (1)');
 
-        expect(Artisan::call('phema:load', [
-            '--database' => $database->connection,
-            '--force' => true,
-        ]))->toBe(0);
-        expect(Artisan::output())->toContain('Left 1 tables without the [tenant_] prefix untouched.')
-            ->and(DB::connection($database->connection)->scalar('select count(*) from other_owners'))->toBe(1)
-            ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue();
-    } finally {
-        TestDatabase::dropAll([$database]);
-    }
-});
+            expect(Artisan::call('phema:load', [
+                '--database' => $database->connection,
+                '--force' => true,
+            ]))->toBe(0);
+            expect(Artisan::output())->toContain('Left 1 table without the [tenant_] prefix untouched.')
+                ->and(DB::connection($database->connection)->scalar('select count(*) from other_owners'))->toBe(1)
+                ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('a missing schema file is a plain command error', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+
+        try {
+            config(['phema.schema_file' => __DIR__.'/../Fixtures/does_not_exist.php']);
+
+            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(1)
+                ->and(Artisan::output())->toContain('is missing or is not a file')
+                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+
+    test('a schema file returning something else is a plain command error', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+        $files = new Filesystem;
+        $path = tempnam(sys_get_temp_dir(), 'phema_invalid_schema_');
+
+        if ($path === false) {
+            throw new RuntimeException('Could not create the invalid schema fixture.');
+        }
+
+        try {
+            $files->put($path, '<?php return new stdClass;');
+            config(['phema.schema_file' => $path]);
+
+            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(1)
+                ->and(Artisan::output())->toContain('must return an instance of')
+                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse();
+        } finally {
+            $files->delete($path);
+            TestDatabase::dropAll([$database]);
+        }
+    });
+
+    test('a failed load is a plain command error', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+
+        try {
+            config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
+            Schema::connection($database->connection)->create('load_parents', function (Blueprint $table): void {
+                $table->bigIncrements('id');
+            });
+
+            expect(Artisan::call('phema:load', [
+                '--database' => $database->connection,
+                '--force' => true,
+            ]))->toBe(1)
+                ->and(Artisan::output())->toContain('Phema could not load table [load_parents]')
+                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+
+    test('the guard names only the first few tables and reports the total', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+
+        try {
+            config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
+
+            foreach (['table_01', 'table_02', 'table_03', 'table_04'] as $name) {
+                Schema::connection($database->connection)->create($name, function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
+            }
+
+            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(1)
+                ->and(Artisan::output())->toContain('4 tables')
+                ->toContain('...')
+                ->and(str_contains(Artisan::output(), 'table_04'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
 
 foreach ($plan->skip as $engine => $reason) {
     test("{$engine}: phema:load guard")->skip($reason);

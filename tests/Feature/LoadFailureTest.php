@@ -132,89 +132,93 @@ foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
     });
 }
 
-test('deferred keys from a failed definition are not retained', function () {
-    $database = TestDatabase::fresh('pgsql');
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('deferred keys from a failed definition are not retained', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
 
-    try {
-        $failed = new FakeSchema(function (): void {
-            Schema::create('ghost_parents', function (Blueprint $table): void {
-                $table->bigIncrements('id');
+        try {
+            $failed = new FakeSchema(function (): void {
+                Schema::create('ghost_parents', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
+                Schema::create('ghost_children', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                    $table->unsignedBigInteger('parent_id');
+                    $table->foreign(['parent_id'], 'ghost_children_parent_id_foreign')->references(['id'])->on('ghost_parents');
+                });
+                Schema::create('ghost_children', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
             });
-            Schema::create('ghost_children', function (Blueprint $table): void {
-                $table->bigIncrements('id');
-                $table->unsignedBigInteger('parent_id');
-                $table->foreign(['parent_id'], 'ghost_children_parent_id_foreign')->references(['id'])->on('ghost_parents');
+
+            expect(fn () => app(Loader::class)->load(DB::connection($database->connection), $failed))
+                ->toThrow(LoadFailed::class);
+
+            $successful = new FakeSchema(function (): void {
+                Schema::create('real_tables', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
             });
-            Schema::create('ghost_children', function (Blueprint $table): void {
-                $table->bigIncrements('id');
-            });
-        });
+            app(Loader::class)->load(DB::connection($database->connection), $successful);
 
-        expect(fn () => app(Loader::class)->load(DB::connection($database->connection), $failed))
-            ->toThrow(LoadFailed::class);
-
-        $successful = new FakeSchema(function (): void {
-            Schema::create('real_tables', function (Blueprint $table): void {
-                $table->bigIncrements('id');
-            });
-        });
-        app(Loader::class)->load(DB::connection($database->connection), $successful);
-
-        expect(Schema::connection($database->connection)->hasTable('real_tables'))->toBeTrue()
-            ->and(Schema::connection($database->connection)->hasTable('ghost_children'))->toBeFalse();
-    } finally {
-        TestDatabase::dropAll([$database]);
-    }
-});
-
-test('an earlier Blueprint binding is restored after a successful load', function () {
-    $database = TestDatabase::fresh('sqlite');
-
-    $container = Container::getInstance();
-    $container->offsetUnset(Blueprint::class);
-    $factory = static function ($container, array $parameters): Blueprint {
-        $connection = $parameters['connection'] ?? null;
-        $table = $parameters['table'] ?? null;
-        $callback = $parameters['callback'] ?? null;
-
-        if (! $connection instanceof Connection || ! is_string($table) || ($callback !== null && ! $callback instanceof Closure)) {
-            throw new RuntimeException('Invalid Blueprint parameters.');
+            expect(Schema::connection($database->connection)->hasTable('real_tables'))->toBeTrue()
+                ->and(Schema::connection($database->connection)->hasTable('ghost_children'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
         }
+    });
+}
 
-        return new LoaderBindingBlueprint($connection, $table, $callback);
-    };
-    $container->bind(Blueprint::class, $factory);
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('an earlier Blueprint binding is restored after a successful load', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
 
-    try {
-        $schema = new FakeSchema(function (): void {
-            Schema::create('examples', function (Blueprint $table): void {
-                $table->bigIncrements('id');
-            });
-        });
-
-        app(Loader::class)->load(DB::connection($database->connection), $schema);
-
-        $resolved = $container->make(Blueprint::class, [
-            'connection' => DB::connection($database->connection),
-            'table' => 'probe',
-        ]);
-
-        expect($resolved)->toBeInstanceOf(LoaderBindingBlueprint::class);
-
-        $container->singleton(Blueprint::class, $factory);
-        $anotherSchema = new FakeSchema(function (): void {
-            Schema::create('shared_examples', function (Blueprint $table): void {
-                $table->bigIncrements('id');
-            });
-        });
-        app(Loader::class)->load(DB::connection($database->connection), $anotherSchema);
-
-        expect($container->isShared(Blueprint::class))->toBeTrue();
-    } finally {
+        $container = Container::getInstance();
         $container->offsetUnset(Blueprint::class);
-        TestDatabase::dropAll([$database]);
-    }
-});
+        $factory = static function ($container, array $parameters): Blueprint {
+            $connection = $parameters['connection'] ?? null;
+            $table = $parameters['table'] ?? null;
+            $callback = $parameters['callback'] ?? null;
+
+            if (! $connection instanceof Connection || ! is_string($table) || ($callback !== null && ! $callback instanceof Closure)) {
+                throw new RuntimeException('Invalid Blueprint parameters.');
+            }
+
+            return new LoaderBindingBlueprint($connection, $table, $callback);
+        };
+        $container->bind(Blueprint::class, $factory);
+
+        try {
+            $schema = new FakeSchema(function (): void {
+                Schema::create('examples', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
+            });
+
+            app(Loader::class)->load(DB::connection($database->connection), $schema);
+
+            $resolved = $container->make(Blueprint::class, [
+                'connection' => DB::connection($database->connection),
+                'table' => 'probe',
+            ]);
+
+            expect($resolved)->toBeInstanceOf(LoaderBindingBlueprint::class);
+
+            $container->singleton(Blueprint::class, $factory);
+            $anotherSchema = new FakeSchema(function (): void {
+                Schema::create('shared_examples', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
+            });
+            app(Loader::class)->load(DB::connection($database->connection), $anotherSchema);
+
+            expect($container->isShared(Blueprint::class))->toBeTrue();
+        } finally {
+            $container->offsetUnset(Blueprint::class);
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
 
 foreach ($plan->skip as $engine => $reason) {
     test("{$engine}: load failure integration")->skip($reason);

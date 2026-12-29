@@ -83,11 +83,6 @@ final class LoadBlueprint extends Blueprint
         self::$deferred = $deferred;
     }
 
-    public static function clearDeferred(): void
-    {
-        self::$deferred = [];
-    }
-
     private function ensureExtensionsExist(): void
     {
         if ($this->connection->getDriverName() !== 'pgsql') {
