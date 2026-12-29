@@ -29,7 +29,7 @@ final readonly class Loader
 
         try {
             $this->migrator->usingConnection($name, function () use ($name, $schema): void {
-                $connection = $this->migrator->resolveConnection($name);
+                $connection = $this->migrator->resolveConnection($name ?? '');
                 $this->checkSqlMode($connection);
                 $this->checkCurrentSchema($connection);
 

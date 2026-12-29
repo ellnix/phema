@@ -34,7 +34,7 @@ final class LoadCommand extends Command
     {
         $schema = $this->schemaFile->load();
         $database = $this->option('database');
-        $connection = $this->migrator->resolveConnection(is_string($database) ? $database : null);
+        $connection = $this->migrator->resolveConnection(is_string($database) ? $database : '');
 
         $this->guard($connection, $this->option('force') === true);
         $this->loader->load($connection, $schema);
