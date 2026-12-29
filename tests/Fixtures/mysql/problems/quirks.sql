@@ -1,3 +1,5 @@
+-- problem: column:dates.zero
+-- problem: column:dates.part
 -- problem: column:empty_lengths.v
 -- problem: column:empty_lengths.b
 -- problem: column:empty_lengths.vb
@@ -50,3 +52,6 @@ create table charsets (
 );
 create table bare (kept int, dropped int, text_body text);
 alter table bare alter dropped drop default;
+set session sql_mode = '';
+create table dates (zero date default '0000-00-00', part datetime default '2020-00-10 00:00:00');
+set session sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';

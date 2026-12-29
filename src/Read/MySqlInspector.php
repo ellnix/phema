@@ -152,7 +152,7 @@ final class MySqlInspector implements Inspector
     /**
      * @return list<Problem>
      */
-    private function readProblems(MySqlConnection $connection): array
+    private function readProblems(MySqlConnection $connection, string $mode): array
     {
         $tables = $this->baseTables($connection);
         $definitions = $this->definitions($connection, $tables);
@@ -160,7 +160,7 @@ final class MySqlInspector implements Inspector
 
         return [
             ...$this->readIndexes($connection)[1],
-            ...$this->columnProblems($connection, $tables, $definitions),
+            ...$this->columnProblems($connection, $tables, $definitions, $mode),
             ...$this->tableProblems($connection),
             ...$this->definitionProblems($tables, $definitions),
             ...$this->constraintProblems($connection, $tables, $definitions),
@@ -430,11 +430,13 @@ final class MySqlInspector implements Inspector
     /**
      * @param  array<string, Row>  $tables
      * @param  array<array-key, MySqlDefinition>  $definitions
+     * @param  string  $mode  The session's sql_mode, which the loader will run under too.
      * @return list<Problem>
      */
-    private function columnProblems(MySqlConnection $connection, array $tables, array $definitions): array
+    private function columnProblems(MySqlConnection $connection, array $tables, array $definitions, string $mode): array
     {
         $problems = [];
+        $strict = str_contains($mode, 'STRICT_');
 
         foreach ($this->columns($connection, $tables) as $column) {
             ['table' => $table, 'name' => $name] = $column;
@@ -454,6 +456,10 @@ final class MySqlInspector implements Inspector
 
             if ($column['enum'] !== null && $column['collation'] === null) {
                 $problems[] = $problem('is an enum or set of the binary character set, which the schema builder cannot express');
+            }
+
+            if ($strict && ! $this->isImpliedZeroDefault($connection, $column) && $this->isRefusedDate($column, $mode)) {
+                $problems[] = $problem("has the default {$column['default']}, which the sql_mode of this connection refuses");
             }
 
             // MariaDB shows a literal of a NOT NULL column nowhere in full.
@@ -1036,6 +1042,20 @@ final class MySqlInspector implements Inspector
     }
 
     /**
+     * @param  ColumnRow  $column
+     */
+    private function isRefusedDate(array $column, string $mode): bool
+    {
+        if ($column['expression'] || $column['default'] === null || ! in_array($column['dataType'], ['date', 'datetime', 'timestamp'], true)) {
+            return false;
+        }
+
+        return str_starts_with($column['default'], '0000-00-00')
+            ? str_contains($mode, 'NO_ZERO_DATE')
+            : preg_match('/^\d{4}-(?:00-|\d\d-00)/', $column['default']) === 1 && str_contains($mode, 'NO_ZERO_IN_DATE');
+    }
+
+    /**
      * The literal defaults as the server applies them. MySQL writes them in the
      * table definition; MariaDB only hands them out through DEFAULT(), which an
      * outer join answers without reading data, for columns that may be null.
@@ -1242,7 +1262,7 @@ final class MySqlInspector implements Inspector
     /**
      * @template T
      *
-     * @param  Closure(MySqlConnection): T  $read
+     * @param  Closure(MySqlConnection, string): T  $read  Given the session's sql_mode.
      * @return T
      */
     private function reading(Connection $connection, Closure $read): mixed
@@ -1256,7 +1276,7 @@ final class MySqlInspector implements Inspector
             $connection->statement("set session sql_mode = ''");
 
             try {
-                return $read($connection);
+                return $read($connection, $mode);
             } finally {
                 $connection->statement('set session sql_mode = ?', [$mode]);
             }
