@@ -1,0 +1,55 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phema;
+
+use Illuminate\Database\Connection;
+use InvalidArgumentException;
+use Phema\Read\Inspector;
+use Phema\Translate\TypeMap;
+
+/**
+ * Finds the classes that know a connection's engine.
+ */
+final readonly class Engines
+{
+    /** @var array<string, array{class-string<Inspector>, class-string<TypeMap>}> By driver name. */
+    private const array CLASSES = [];
+
+    /**
+     * @param  array<string, array{class-string<Inspector>, class-string<TypeMap>}>  $classes
+     */
+    public function __construct(
+        private array $classes = self::CLASSES,
+    ) {}
+
+    public function inspector(Connection $connection): Inspector
+    {
+        [$class] = $this->classes($connection);
+
+        return new $class;
+    }
+
+    /**
+     * The type map is given the connection, because server versions differ in
+     * what a type means.
+     */
+    public function typeMap(Connection $connection): TypeMap
+    {
+        [, $class] = $this->classes($connection);
+
+        return new $class($connection);
+    }
+
+    /**
+     * @return array{class-string<Inspector>, class-string<TypeMap>}
+     */
+    private function classes(Connection $connection): array
+    {
+        $driver = $connection->getDriverName();
+
+        return $this->classes[$driver]
+            ?? throw new InvalidArgumentException("Phema does not support the [{$driver}] database driver.");
+    }
+}
