@@ -16,6 +16,7 @@ use Illuminate\Support\ServiceProvider;
 use Phema\Console\DumpCommand;
 use Phema\Console\LoadCommand;
 use Phema\Console\SetupCommand;
+use Phema\Console\SetupFreshCommand;
 use Phema\Dump\AutoDump;
 use UnexpectedValueException;
 
@@ -44,6 +45,7 @@ class PhemaServiceProvider extends ServiceProvider
                 DumpCommand::class,
                 LoadCommand::class,
                 SetupCommand::class,
+                SetupFreshCommand::class,
             ]);
         }
 
