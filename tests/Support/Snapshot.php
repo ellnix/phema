@@ -90,7 +90,11 @@ final class Snapshot
             }
 
             foreach (self::rows($connection, 'select name, "unique", origin, partial from pragma_index_list(?)', $name) as $index) {
-                $parts = self::rows($connection, 'select name, "desc", coll from pragma_index_xinfo(?) where key = 1 order by seqno', $index['name']);
+                $parts = array_map(
+                    // Collation names ignore case.
+                    fn (array $part): array => ['coll' => strtolower($part['coll'])] + $part,
+                    self::rows($connection, 'select name, "desc", coll from pragma_index_xinfo(?) where key = 1 order by seqno', $index['name']),
+                );
                 // SQLite numbers the indexes it names itself in the order of the text.
                 $indexName = match (true) {
                     $index['origin'] === 'pk' => 'primary',

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\PostgresConnection;
+use Illuminate\Database\Query\Processors\SQLiteProcessor;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\MySqlBuilder;
 use Illuminate\Database\Schema\PostgresBuilder;
@@ -352,7 +353,19 @@ it('takes the primary key where SQLite references a table without columns', func
 
 it('reports a generated column whose expression Laravel cannot read', function () {
     onFreshDatabase('sqlite', function (Connection $connection): void {
-        $connection->statement('create table posts (a integer, b integer generated always as (abs(abs(abs(abs(a))))) virtual)');
+        $connection->statement('create table posts (a integer, b integer generated always as (abs(a)) virtual)');
+        // Which expressions Laravel can read depends on its version, so this one reads none.
+        $connection->setPostProcessor(new class extends SQLiteProcessor
+        {
+            /** @param string $sql */
+            public function processColumns($results, $sql = '')
+            {
+                return array_map(
+                    fn (array $column): array => ['generation' => $column['generation'] === null ? null : ['expression' => null] + $column['generation']] + $column,
+                    parent::processColumns($results, $sql),
+                );
+            }
+        });
 
         $database = (new SchemaReader)->read($connection, new FakeInspector, 'migrations');
 
