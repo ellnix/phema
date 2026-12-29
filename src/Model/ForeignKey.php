@@ -19,7 +19,8 @@ namespace Phema\Model;
  *
  * An action is null when it is what the engine does without a clause. That
  * reads as "restrict" on MariaDB and "no action" elsewhere, and the reader
- * passes null for it.
+ * passes null for it. That means a MariaDB server, also behind the mysql
+ * driver, so the reader asks $connection->isMaria(), not the driver name.
  */
 final readonly class ForeignKey
 {

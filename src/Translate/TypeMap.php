@@ -25,8 +25,8 @@ interface TypeMap
      *   On an engine that reports signedness (MySQL, MariaDB) the reported
      *   type decides. On the others the translator switches an integer method
      *   of a foreign key column to its unsigned form, but only if following
-     *   its references, through any number of tables, ends at a column that is
-     *   printed as unsigned;
+     *   its references, through any number of tables, ends at a column created
+     *   by an "increments" method, which is always unsigned;
      * - the following calls carry every other fact of the column, since the
      *   translator adds none. A fact that has no exact call makes the whole
      *   column a Problem;

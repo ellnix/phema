@@ -13,7 +13,10 @@ use Phema\Model\Problem;
  *
  * Every implementation guarantees that:
  * - only the connection's current schema is read (tables in other schemas of
- *   the search path are the reader's to report);
+ *   the search path are the reader's to report). On PostgreSQL that is the
+ *   server's current_schema(), where Schema::create() puts tables, and the
+ *   reader, the inspectors and the loader's guard all use it: Laravel's
+ *   getCurrentSchemaName() may name a search path entry that does not exist;
  * - tables are keyed by their name without the connection prefix, and tables
  *   that do not carry the prefix are left out;
  * - objects owned by an extension are left out;
