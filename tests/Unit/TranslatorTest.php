@@ -334,6 +334,7 @@ it('reports a table that Laravel cannot read', function (string $name, string $d
     expect(Printed::problems(translated([$table], $driver)))->toBe($reported ? ["table:{$name}"] : []);
 })->with([
     ["we'ird", 'sqlite', true], ["we'ird", 'pgsql', true], ["we'ird", 'mysql', true],
+    ['*', 'sqlite', true],
     ['back\slash', 'mysql', true], ['back\slash', 'mariadb', true], ['back\slash', 'pgsql', false],
 ]);
 
