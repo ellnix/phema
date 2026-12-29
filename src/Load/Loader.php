@@ -23,10 +23,6 @@ final readonly class Loader
 
         /** @var array{concrete: \Closure|string, shared: bool}|null $previousBinding */
         $previousBinding = $container->getBindings()[Blueprint::class] ?? null;
-        $previousInstance = $container->resolved(Blueprint::class) && $container->isShared(Blueprint::class)
-            ? $container->make(Blueprint::class)
-            : null;
-
         $container->bind(Blueprint::class, LoadBlueprint::class);
         $outerDeferred = LoadBlueprint::suspendDeferred();
         $name = $connection->getNameWithReadWriteType();
@@ -57,10 +53,6 @@ final readonly class Loader
                 $container->offsetUnset(Blueprint::class);
             } else {
                 $container->bind(Blueprint::class, $previousBinding['concrete'], $previousBinding['shared']);
-            }
-
-            if ($previousInstance !== null) {
-                $container->instance(Blueprint::class, $previousInstance);
             }
         }
     }

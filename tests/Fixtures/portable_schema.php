@@ -50,6 +50,19 @@ return new class extends PhemaSchema
             $table->jsonb('settings_b')->nullable();
             $table->enum('status', ['draft', 'published'])->default('draft');
             $table->string('commented', 100)->nullable()->comment('A portable comment');
+            $table->float('unqualified_ratio')->default(2.5);
+            $table->dateTime('precise_date_time', 3)->default('2024-01-02 03:04:05.123');
+            $table->timestampTz('precise_zoned_at', 6)->default('2024-01-02 03:04:05.123456');
+            $table->time('precise_time', 3)->default('03:04:05.123');
+            $table->binary('length_payload', 8)->nullable();
+            $table->integer('negative_number')->default(-7);
+            $table->string('empty_string', 100)->default('');
+            $table->boolean('enabled')->default(true);
+            $table->string('quoted_string', 100)->default("it's");
+            $table->string('question_string', 100)->default('what?');
+            $table->string('namespace', 100)->default('App\Models\User');
+            $table->string('greeting', 100)->default('héllo');
+            $table->enum('quoted_status', ["it''s", 'other'])->default("it's");
             $table->unique(['name'], 'portable_parents_name_unique');
             $table->index(['status', 'release_year'], 'portable_parents_status_year_index');
             $table->comment('Portable parent rows');
@@ -59,6 +72,7 @@ return new class extends PhemaSchema
             $table->bigIncrements('id');
             $table->unsignedBigInteger('parent_id');
             $table->string('label', 100)->default('child');
+            $table->enum('kind', ['regular', 'special'])->default('regular');
             $table->index(['parent_id'], 'portable_children_parent_id_index');
             $table->foreign(['parent_id'], 'portable_children_parent_id_foreign')
                 ->references(['id'])->on('portable_parents')->onDelete('cascade');
@@ -73,6 +87,53 @@ return new class extends PhemaSchema
             $table->foreign(['parent_id'], 'portable_notes_parent_id_foreign')
                 ->references(['id'])->on('portable_parents')->onDelete('cascade');
         });
+
+        Schema::create('portable_increment_ids', function (Blueprint $table): void {
+            $table->increments('id');
+        });
+        Schema::create('portable_integer_increment_ids', function (Blueprint $table): void {
+            $table->integerIncrements('id');
+        });
+        Schema::create('portable_tiny_increment_ids', function (Blueprint $table): void {
+            $table->tinyIncrements('id');
+        });
+        Schema::create('portable_small_increment_ids', function (Blueprint $table): void {
+            $table->smallIncrements('id');
+        });
+        Schema::create('portable_medium_increment_ids', function (Blueprint $table): void {
+            $table->mediumIncrements('id');
+        });
+        Schema::create('portable_signed_ids', function (Blueprint $table): void {
+            $table->bigInteger('id', true);
+        });
+        Schema::create('portable_uuid_keys', function (Blueprint $table): void {
+            $table->uuid('id');
+            $table->primary(['id']);
+        });
+        Schema::create('portable_composite_parents', function (Blueprint $table): void {
+            $table->unsignedBigInteger('id');
+            $table->unsignedBigInteger('part_id');
+            $table->primary(['id', 'part_id']);
+        });
+        Schema::create('portable_composite_children', function (Blueprint $table): void {
+            $table->bigIncrements('id');
+            $table->unsignedBigInteger('parent_id');
+            $table->unsignedBigInteger('part_id');
+            $table->foreign(['parent_id', 'part_id'], 'portable_composite_children_foreign')
+                ->references(['id', 'part_id'])->on('portable_composite_parents')->onDelete('cascade');
+        });
+        Schema::create('portable_nodes', function (Blueprint $table): void {
+            $table->bigIncrements('id');
+            $table->unsignedBigInteger('parent_id')->nullable();
+            $table->foreign(['parent_id'], 'portable_nodes_parent_id_foreign')
+                ->references(['id'])->on('portable_nodes')->onDelete('set null')->onUpdate('cascade');
+        });
+        Schema::create('portable_restricted_children', function (Blueprint $table): void {
+            $table->bigIncrements('id');
+            $table->unsignedBigInteger('parent_id');
+            $table->foreign(['parent_id'], 'portable_restricted_children_parent_id_foreign')
+                ->references(['id'])->on('portable_parents')->onDelete('restrict');
+        });
     }
 
     public function migrations(): array
@@ -81,6 +142,7 @@ return new class extends PhemaSchema
             '2024_01_01_000000_create_portable_parents_table',
             '2024_01_01_000001_create_portable_children_table',
             '2024_01_01_000002_create_portable_notes_table',
+            '2024_01_01_000003_create_remaining_portable_tables',
         ];
     }
 };

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Phema\Load\Loader;
@@ -85,6 +86,24 @@ foreach ($plan->run as $engine) {
 
 test('a custom migrations table records one batch per name', function () {
     $database = TestDatabase::fresh('sqlite');
+    $files = new Filesystem;
+    $directory = sys_get_temp_dir().'/phema_rollback_'.bin2hex(random_bytes(6));
+    $files->makeDirectory($directory);
+
+    foreach (['2024_01_01_000000_first', '2024_01_01_000001_second', '2024_01_01_000002_third'] as $migration) {
+        $files->put("{$directory}/{$migration}.php", <<<'PHP'
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+
+return new class extends Migration
+{
+    public function up(): void {}
+
+    public function down(): void {}
+};
+PHP);
+    }
 
     try {
         config(['database.migrations' => ['table' => 'schema_migrations']]);
@@ -112,7 +131,17 @@ test('a custom migrations table records one batch per name', function () {
 
         expect(Schema::connection($database->connection)->hasTable('schema_migrations'))->toBeTrue()
             ->and(Schema::connection($database->connection)->hasTable('migrations'))->toBeFalse();
+
+        $migrator = app(Migrator::class);
+        $migrator->usingConnection($database->connection, fn () => $migrator->rollback([$directory], ['step' => 1]));
+        $migrator->usingConnection($database->connection, function () use ($migrator): void {
+            expect($migrator->getRepository()->getRan())->toBe([
+                '2024_01_01_000000_first',
+                '2024_01_01_000001_second',
+            ]);
+        });
     } finally {
+        $files->deleteDirectory($directory);
         TestDatabase::dropAll([$database]);
     }
 });
@@ -170,33 +199,67 @@ foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
     });
 }
 
-test('PostgreSQL creates extensions required by columns', function () {
+foreach (['geometry' => 'postgis', 'geography' => 'postgis', 'vector' => 'vector'] as $type => $extension) {
+    test("PostgreSQL creates {$extension} for {$type} columns", function () use ($type, $extension) {
+        $database = TestDatabase::fresh('pgsql');
+
+        try {
+            $connection = DB::connection($database->connection);
+            $statements = [];
+            $connection->listen(function (QueryExecuted $query) use (&$statements): void {
+                $statements[] = $query->sql;
+            });
+
+            $schema = new FakeSchema(function () use ($type): void {
+                Schema::create('examples', function (Blueprint $table) use ($type): void {
+                    $table->bigIncrements('id');
+                    match ($type) {
+                        'geometry' => $table->geometry('value'),
+                        'geography' => $table->geography('value'),
+                        'vector' => $table->vector('value', 3),
+                    };
+                });
+            });
+
+            app(Loader::class)->load($connection, $schema);
+
+            expect($statements)->toContain("create extension if not exists \"{$extension}\"")
+                ->and($connection->scalar('select count(*) from pg_extension where extname = ?', [$extension]))
+                ->toBe(1)
+                ->and(data_get(collect(Schema::connection($database->connection)->getColumns('examples'))->firstWhere('name', 'value'), 'type_name'))
+                ->toBe($type);
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+test('PostgreSQL deferred keys keep actions and constraint attributes', function () {
     $database = TestDatabase::fresh('pgsql');
 
     try {
-        $connection = DB::connection($database->connection);
-        $statements = [];
-        $connection->listen(function (QueryExecuted $query) use (&$statements): void {
-            $statements[] = $query->sql;
-        });
-
         $schema = new FakeSchema(function (): void {
-            Schema::create('places', function (Blueprint $table): void {
+            Schema::create('parents', function (Blueprint $table): void {
                 $table->bigIncrements('id');
-                $table->geometry('location');
-                $table->geography('area');
-                $table->vector('embedding', 3);
+            });
+            Schema::create('children', function (Blueprint $table): void {
+                $table->bigIncrements('id');
+                $table->unsignedBigInteger('parent_id')->nullable();
+                $table->foreign(['parent_id'], 'children_parent_id_foreign')->references(['id'])->on('parents')
+                    ->onUpdate('cascade')->deferrable()->initiallyImmediate(false)->notValid();
             });
         });
 
-        app(Loader::class)->load($connection, $schema);
+        app(Loader::class)->load(DB::connection($database->connection), $schema);
+        $constraint = DB::connection($database->connection)->selectOne(
+            "select condeferrable, condeferred, convalidated from pg_constraint where conname = 'children_parent_id_foreign'"
+        );
+        $foreign = Schema::connection($database->connection)->getForeignKeys('children');
 
-        expect($statements)->toContain('create extension if not exists "postgis"')
-            ->and($statements)->toContain('create extension if not exists "vector"')
-            ->and($connection->scalar("select count(*) from pg_extension where extname in ('postgis', 'vector')"))
-            ->toBe(2)
-            ->and(data_get(collect(Schema::connection($database->connection)->getColumns('places'))->firstWhere('name', 'embedding'), 'type_name'))
-            ->toBe('vector');
+        expect(data_get($constraint, 'condeferrable'))->toBeTrue()
+            ->and(data_get($constraint, 'condeferred'))->toBeTrue()
+            ->and(data_get($constraint, 'convalidated'))->toBeFalse()
+            ->and(data_get($foreign[0] ?? null, 'on_update'))->toBe('cascade');
     } finally {
         TestDatabase::dropAll([$database]);
     }
@@ -312,6 +375,37 @@ test('nested loads preserve the outer deferred keys', function () {
 
         expect(Schema::connection($database->connection)->getForeignKeys('inner_children'))->toHaveCount(1)
             ->and(Schema::connection($database->connection)->getForeignKeys('outer_children'))->toHaveCount(1);
+    } finally {
+        TestDatabase::dropAll([$database]);
+    }
+});
+
+test('existing migration rows are kept and new duplicates log once after the highest batch', function () {
+    $database = TestDatabase::fresh('sqlite');
+
+    try {
+        $migrator = app(Migrator::class);
+        $migrator->usingConnection($database->connection, function () use ($migrator): void {
+            $repository = $migrator->getRepository();
+            $repository->createRepository();
+            $repository->log('2024_01_01_000000_old', 7);
+            $repository->log('2024_01_01_000001_m1', 3);
+        });
+        $schema = new FakeSchema(function (): void {
+            Schema::create('examples', function (Blueprint $table): void {
+                $table->bigIncrements('id');
+            });
+        }, ['2024_01_01_000001_m1', '2024_01_01_000002_m2', '2024_01_01_000002_m2']);
+
+        app(Loader::class)->load(DB::connection($database->connection), $schema);
+
+        $migrator->usingConnection($database->connection, function () use ($migrator): void {
+            expect($migrator->getRepository()->getMigrationBatches())->toBe([
+                '2024_01_01_000001_m1' => 3,
+                '2024_01_01_000000_old' => 7,
+                '2024_01_01_000002_m2' => 8,
+            ])->and($migrator->getRepository()->getRan())->toHaveCount(3);
+        });
     } finally {
         TestDatabase::dropAll([$database]);
     }
