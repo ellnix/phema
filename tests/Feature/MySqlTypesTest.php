@@ -3,9 +3,13 @@
 declare(strict_types=1);
 
 use Illuminate\Database\MySqlConnection;
+use Phema\Model\Problem;
+use Phema\Model\Table;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\Make;
 use Phema\Tests\Support\MySql;
 use Phema\Tests\Support\Printed;
+use Phema\Translate\MySqlTypes;
 
 /**
  * Raw DDL with one column for every entry of the type map.
@@ -44,6 +48,27 @@ function mySqlTypeTable(MySqlConnection $connection): string
 }
 
 foreach (MySql::variants() as $variant) {
+    test("{$variant}: refuses the facts that have no exact call", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) {
+            $types = new MySqlTypes($a);
+            $key = fn (string ...$columns): Table => Make::table(indexes: [Make::index('primary', array_values($columns), 'primary')]);
+            $refused = [
+                'a backslash in an enum' => [Make::column(type: "enum('a\\\\b')", enum: ['a\\b']), Make::table()],
+                'a binary default' => [Make::column(type: 'binary(4)', default: 'a'), Make::table()],
+                'SRID 0' => [Make::column(type: 'point', srid: 0), Make::table()],
+                'ON UPDATE elsewhere' => [Make::column(type: 'int', onUpdate: 'current_timestamp'), Make::table()],
+                'counting outside the key' => [Make::column(type: 'int', autoIncrement: true), $key('id')],
+                'counting second in the key' => [Make::column(type: 'int', autoIncrement: true), $key('id', 'title')],
+                'a counting float' => [Make::column(type: 'float', autoIncrement: true), $key('title')],
+                'an empty varchar' => [Make::column(type: 'varchar(0)'), Make::table()],
+            ];
+
+            foreach ($refused as $case => [$column, $table]) {
+                expect($types->column($column, $table))->toBeInstanceOf(Problem::class, $case);
+            }
+        });
+    });
+
     test("{$variant}: every entry of the type map creates the type it was read from", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
             $a->statement(mySqlTypeTable($a));

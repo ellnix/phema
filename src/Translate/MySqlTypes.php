@@ -139,7 +139,7 @@ final readonly class MySqlTypes implements TypeMap
                     return $problem('has a binary default, which the server does not report exactly');
                 }
 
-                $calls[] = $this->defaultCall($column->default, $column->defaultIsExpression, $create->method, $base);
+                $calls[] = $this->defaultCall($column->default, $column->defaultIsExpression, $create->method, $base, (int) $arguments);
             }
 
             if ($column->nullable) {
@@ -196,8 +196,9 @@ final readonly class MySqlTypes implements TypeMap
             'char' => $number === 36 && ! $this->uuidIsNative
                 ? new Call('uuid', [$name])
                 : ($number === null ? null : new Call('char', [$name, $number])),
-            'varchar' => $number === null ? null : new Call('string', [$name, $number]),
-            'binary', 'varbinary' => $number === null ? null : new Call('binary', [$name, $number, $base === 'binary']),
+            // Laravel reads a length of 0 as none.
+            'varchar' => $number === null || $number === 0 ? null : new Call('string', [$name, $number]),
+            'binary', 'varbinary' => $number === null || $number === 0 ? null : new Call('binary', [$name, $number, $base === 'binary']),
             'decimal' => preg_match('/^(\d+),(\d+)$/', $arguments, $match) === 1
                 ? new Call('decimal', [$name, (int) $match[1], (int) $match[2]])
                 : null,
@@ -231,11 +232,13 @@ final readonly class MySqlTypes implements TypeMap
         return new Call($method, [$name, array_map(fn (string $value): string => str_replace("'", "''", $value), $values)]);
     }
 
-    private function defaultCall(string $default, bool $expression, string $method, string $base): Call
+    private function defaultCall(string $default, bool $expression, string $method, string $base, int $precision): Call
     {
         if ($expression) {
             // The legacy form, without parentheses; "(now())" is reported as "now()" and stays one.
-            if (in_array($base, ['datetime', 'timestamp'], true) && preg_match('/^current_timestamp(\(\d*\))?$/i', $default) === 1) {
+            // useCurrent() takes the column's precision, which a MariaDB default may differ from.
+            if (in_array($base, ['datetime', 'timestamp'], true) && preg_match('/^current_timestamp(?:\((\d*)\))?$/i', $default, $match) === 1
+                && (int) ($match[1] ?? 0) === $precision) {
                 return new Call('useCurrent', []);
             }
 
