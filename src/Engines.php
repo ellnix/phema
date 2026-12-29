@@ -7,6 +7,8 @@ namespace Phema;
 use Illuminate\Database\Connection;
 use InvalidArgumentException;
 use Phema\Read\Inspector;
+use Phema\Read\SqliteInspector;
+use Phema\Translate\SqliteTypes;
 use Phema\Translate\TypeMap;
 
 /**
@@ -15,7 +17,9 @@ use Phema\Translate\TypeMap;
 final readonly class Engines
 {
     /** @var array<string, array{class-string<Inspector>, class-string<TypeMap>}> By driver name. */
-    private const array CLASSES = [];
+    private const array CLASSES = [
+        'sqlite' => [SqliteInspector::class, SqliteTypes::class],
+    ];
 
     /**
      * @param  array<string, array{class-string<Inspector>, class-string<TypeMap>}>  $classes
