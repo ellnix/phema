@@ -28,7 +28,7 @@ afterEach(function () {
 /**
  * @return list<string>
  */
-function problemKeys(string $sql, string $prefix = ''): array
+function postgresProblemKeys(string $sql, string $prefix = ''): array
 {
     $database = Postgres::database($sql);
 
@@ -56,7 +56,7 @@ it('is registered for the pgsql driver', function () {
 it('finds nothing wrong with what the builder creates', function () {
     $nulls = Postgres::version() >= 15 ? 'nulls not distinct' : '';
 
-    expect(problemKeys(<<<SQL
+    expect(postgresProblemKeys(<<<SQL
         create extension postgis;
         create extension vector;
         create table users (id bigserial primary key, uuid uuid unique, ip inet, at timestamp(0) default current_timestamp);
@@ -162,7 +162,7 @@ it('tells what Laravel hides about foreign keys', function () {
 });
 
 it('reports what the model cannot hold', function (string $sql, array $keys) {
-    expect(problemKeys($sql))->toBe($keys);
+    expect(postgresProblemKeys($sql))->toBe($keys);
 })->with([
     // Objects.
     'view' => ['create view v as select 1 as a', ['view:v']],
@@ -338,7 +338,7 @@ it('says why, once for each key', function () {
 });
 
 it('skips what an extension owns', function () {
-    expect(problemKeys('create extension postgis; create extension citext; create extension pg_trgm'))->toBe([]);
+    expect(postgresProblemKeys('create extension postgis; create extension citext; create extension pg_trgm'))->toBe([]);
 });
 
 it('looks only at the current schema, which is not the first of the search path', function () {
@@ -363,7 +363,7 @@ it('looks only at the current schema, which is not the first of the search path'
 });
 
 it('keys tables without the prefix and leaves unprefixed ones out', function () {
-    $keys = problemKeys(<<<'SQL'
+    $keys = postgresProblemKeys(<<<'SQL'
         create table app_posts (a int);
         create index i on app_posts (a desc);
         create table theirs (a int);

@@ -13,7 +13,7 @@ use Phema\Translate\Raw;
 /**
  * @return list<array{string, array<mixed>}>|string The calls, or the reason of the problem.
  */
-function chain(Column $column, ?Table $table = null): array|string
+function postgresChain(Column $column, ?Table $table = null): array|string
 {
     $chain = (new PostgresTypes)->column($column, $table ?? Make::table(columns: [$column]));
 
@@ -22,7 +22,7 @@ function chain(Column $column, ?Table $table = null): array|string
         : array_map(fn (Call $call): array => [$call->method, $call->arguments], $chain);
 }
 
-function keyed(Column $column, string ...$columns): Table
+function postgresKeyed(Column $column, string ...$columns): Table
 {
     return Make::table(columns: [$column], indexes: [Make::index('primary', array_values($columns), 'primary')]);
 }
@@ -31,15 +31,15 @@ it('uses an increments method only for a counting column that is the whole prima
     $serial = Make::column('id', 'bigint', autoIncrement: true);
     $identity = Make::column('id', 'integer', identity: 'always');
 
-    expect(chain($serial, keyed($serial, 'id')))->toBe([['bigIncrements', ['id']]])
-        ->and(chain($serial, keyed($serial, 'id', 'b')))->toBe([['bigInteger', ['id']], ['autoIncrement', []]])
-        ->and(chain($identity, keyed($identity, 'id')))->toBe([['increments', ['id']], ['generatedAs', []], ['always', []]])
-        ->and(chain($identity, keyed($identity, 'id', 'b')))->toBe([['integer', ['id']], ['generatedAs', []], ['always', []], ['autoIncrement', []]])
-        ->and(chain($identity))->toBe([['integer', ['id']], ['generatedAs', []], ['always', []]]);
+    expect(postgresChain($serial, postgresKeyed($serial, 'id')))->toBe([['bigIncrements', ['id']]])
+        ->and(postgresChain($serial, postgresKeyed($serial, 'id', 'b')))->toBe([['bigInteger', ['id']], ['autoIncrement', []]])
+        ->and(postgresChain($identity, postgresKeyed($identity, 'id')))->toBe([['increments', ['id']], ['generatedAs', []], ['always', []]])
+        ->and(postgresChain($identity, postgresKeyed($identity, 'id', 'b')))->toBe([['integer', ['id']], ['generatedAs', []], ['always', []], ['autoIncrement', []]])
+        ->and(postgresChain($identity))->toBe([['integer', ['id']], ['generatedAs', []], ['always', []]]);
 });
 
 it('refuses a counting column that the builder cannot create', function (Column $column, string $reason) {
-    expect(chain($column, $reason === 'counts up outside the primary key' ? null : keyed($column, 'id')))->toContain($reason);
+    expect(postgresChain($column, $reason === 'counts up outside the primary key' ? null : postgresKeyed($column, 'id')))->toContain($reason);
 })->with([
     [Make::column('id', 'integer', autoIncrement: true), 'counts up outside the primary key'],
     [Make::column('id', 'integer', nullable: true, autoIncrement: true), 'counts up in a way'],
@@ -49,24 +49,24 @@ it('refuses a counting column that the builder cannot create', function (Column 
 it('writes literals, expressions and modifiers', function () {
     $column = Make::column('n', 'integer', nullable: true, default: '-3', comment: 'c', collation: 'C');
 
-    expect(chain($column))->toBe([
+    expect(postgresChain($column))->toBe([
         ['integer', ['n']], ['nullable', []], ['default', [-3]], ['collation', ['C']], ['comment', ['c']],
     ])
-        ->and(chain(Make::column('n', 'bigint', default: '99999999999999999999')))->toBe([['bigInteger', ['n']], ['default', ['99999999999999999999']]])
-        ->and(chain(Make::column('b', 'boolean', default: 'false')))->toBe([['boolean', ['b']], ['default', [false]]])
-        ->and(chain(Make::column('t', 'text', default: 'now()', defaultIsExpression: true)))->toEqual([['text', ['t']], ['default', [new Raw('now()')]]])
-        ->and(chain(Make::column('g', 'integer', generated: '(a * 2)', stored: true)))->toBe([['integer', ['g']], ['storedAs', ['(a * 2)']]])
-        ->and(chain(Make::column('g', 'integer', generated: '(a * 2)')))->toBe([['integer', ['g']], ['virtualAs', ['(a * 2)']]]);
+        ->and(postgresChain(Make::column('n', 'bigint', default: '99999999999999999999')))->toBe([['bigInteger', ['n']], ['default', ['99999999999999999999']]])
+        ->and(postgresChain(Make::column('b', 'boolean', default: 'false')))->toBe([['boolean', ['b']], ['default', [false]]])
+        ->and(postgresChain(Make::column('t', 'text', default: 'now()', defaultIsExpression: true)))->toEqual([['text', ['t']], ['default', [new Raw('now()')]]])
+        ->and(postgresChain(Make::column('g', 'integer', generated: '(a * 2)', stored: true)))->toBe([['integer', ['g']], ['storedAs', ['(a * 2)']]])
+        ->and(postgresChain(Make::column('g', 'integer', generated: '(a * 2)')))->toBe([['integer', ['g']], ['virtualAs', ['(a * 2)']]]);
 });
 
 it('doubles the quotes of enum values, which Laravel does not escape', function () {
     $column = Make::column('s', 'character varying(255)', enum: ['a', "it's"]);
 
-    expect(chain($column))->toBe([['enum', ['s', ['a', "it''s"]]]]);
+    expect(postgresChain($column))->toBe([['enum', ['s', ['a', "it''s"]]]]);
 });
 
 it('refuses what it cannot write exactly', function (Column $column, string $reason) {
-    expect(chain($column))->toContain($reason);
+    expect(postgresChain($column))->toContain($reason);
 })->with([
     'money' => [Make::column(type: 'money'), 'has the type money'],
     'numeric without precision' => [Make::column(type: 'numeric'), 'has the type numeric'],
@@ -81,13 +81,13 @@ it('refuses what it cannot write exactly', function (Column $column, string $rea
 ]);
 
 it('accepts a question mark inside a string', function () {
-    expect(chain(Make::column('t', 'text', default: "('a?'::text || 'it''s?')", defaultIsExpression: true)))->toBeArray();
+    expect(postgresChain(Make::column('t', 'text', default: "('a?'::text || 'it''s?')", defaultIsExpression: true)))->toBeArray();
 });
 
 it('writes a type of an extension that has its own schema', function () {
-    expect(chain(Make::column('g', 'extensions.geography(Point,4326)')))->toBe([['geography', ['g', 'point', 4326]]]);
+    expect(postgresChain(Make::column('g', 'extensions.geography(Point,4326)')))->toBe([['geography', ['g', 'point', 4326]]]);
 });
 
 it('keeps a negative scale, which PostgreSQL 15 introduced', function () {
-    expect(chain(Make::column('n', 'numeric(5,-2)')))->toBe([['decimal', ['n', 5, -2]]]);
+    expect(postgresChain(Make::column('n', 'numeric(5,-2)')))->toBe([['decimal', ['n', 5, -2]]]);
 });

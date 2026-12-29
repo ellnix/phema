@@ -29,7 +29,7 @@ afterEach(function () {
  *
  * @return array{Table, Table, Connection} The source, the copy and the copy's connection.
  */
-function rebuild(string $sql): array
+function postgresRebuild(string $sql): array
 {
     $a = Postgres::database($sql, 'a');
     $b = Postgres::database('create extension if not exists postgis; create extension if not exists vector', 'b');
@@ -57,10 +57,10 @@ function rebuild(string $sql): array
     return [$source, Postgres::table(Postgres::connection($b), 't'), Postgres::connection($b)];
 }
 
-const EXTENSIONS = 'create extension postgis; create extension vector; ';
+const POSTGRES_EXTENSIONS = 'create extension postgis; create extension vector; ';
 
 it('creates the same type through the builder', function (string $type) {
-    [$source, $copy] = rebuild(EXTENSIONS."create table t (c {$type})");
+    [$source, $copy] = postgresRebuild(POSTGRES_EXTENSIONS."create table t (c {$type})");
 
     expect($source->columns[0]->type)->toBe($type)
         ->and($copy->columns[0]->type)->toBe($type);
@@ -80,7 +80,7 @@ it('creates the same type through the builder', function (string $type) {
 
 // The accepted differences of the design, one test each.
 it('writes a time type without precision with the default precision of 6', function (string $declared, string $reported) {
-    [$source, $copy] = rebuild("create table t (c {$declared})");
+    [$source, $copy] = postgresRebuild("create table t (c {$declared})");
 
     expect($source->columns[0]->type)->toBe($declared)
         ->and($copy->columns[0]->type)->toBe($reported);
@@ -92,14 +92,14 @@ it('writes a time type without precision with the default precision of 6', funct
 ]);
 
 it('writes varchar without a length as text', function () {
-    [$source, $copy] = rebuild('create table t (c character varying)');
+    [$source, $copy] = postgresRebuild('create table t (c character varying)');
 
     expect($source->columns[0]->type)->toBe('character varying')
         ->and($copy->columns[0]->type)->toBe('text');
 });
 
 it('stores a default the same way', function (string $type, string $default, ?string $value, bool $expression) {
-    [$source, $copy] = rebuild(EXTENSIONS."create table t (c {$type} default {$default})");
+    [$source, $copy] = postgresRebuild(POSTGRES_EXTENSIONS."create table t (c {$type} default {$default})");
 
     expect([$source->columns[0]->default, $source->columns[0]->defaultIsExpression])->toBe([$value, $expression])
         ->and([$copy->columns[0]->default, $copy->columns[0]->defaultIsExpression])->toBe([$value, $expression]);
@@ -135,7 +135,7 @@ it('stores a default the same way', function (string $type, string $default, ?st
 ]);
 
 it('creates serial and identity columns again', function (string $columns, array $expected) {
-    [$source, $copy] = rebuild("create table t ({$columns})");
+    [$source, $copy] = postgresRebuild("create table t ({$columns})");
 
     $facts = fn (Table $table): array => array_map(
         fn ($column): array => [$column->type, $column->autoIncrement, $column->identity, $column->nullable, $column->default],
@@ -163,7 +163,7 @@ it('creates serial and identity columns again', function (string $columns, array
 ]);
 
 it('creates enum columns again', function (string $check, array $values) {
-    [$source, $copy] = rebuild("create table t (\"Status\" varchar(255) not null {$check})");
+    [$source, $copy] = postgresRebuild("create table t (\"Status\" varchar(255) not null {$check})");
 
     expect($source->columns[0]->enum)->toBe($values)
         ->and($copy->columns[0]->enum)->toBe($values)
@@ -174,7 +174,7 @@ it('creates enum columns again', function (string $check, array $values) {
 ]);
 
 it('creates generated columns, collations and comments again', function () {
-    [$source, $copy, $connection] = rebuild(
+    [$source, $copy, $connection] = postgresRebuild(
         'create table t (a integer, b integer generated always as (a * 2) stored, c varchar(10) collate "C"); '
         ."comment on column t.a is 'it''s \\ here'"
     );
