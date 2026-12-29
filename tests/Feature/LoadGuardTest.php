@@ -52,6 +52,9 @@ foreach ($plan->run as $engine) {
                 $repository->log('2024_01_01_000000_old', 7);
                 $repository->log('2024_01_01_000001_m1', 3);
             });
+            Schema::connection($database->connection)->create('already_there', function (Blueprint $table): void {
+                $table->bigIncrements('id');
+            });
 
             $exit = Artisan::call('phema:load', [
                 '--database' => $database->connection,
@@ -252,6 +255,41 @@ foreach (Engines::only('sqlite')->run as $engine) {
                 ->and($output)->toContain('Phema could not load table [load_parents]')
                 ->and(str_contains($output, '#0'))->toBeFalse();
         } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+
+    test('an error in the schema file\'s own code is not hidden behind a plain message', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+        $path = tempnam(sys_get_temp_dir(), 'phema_throwing_schema_');
+
+        if ($path === false) {
+            throw new RuntimeException('Could not create the schema fixture.');
+        }
+
+        try {
+            file_put_contents($path, <<<'PHP'
+                <?php
+
+                return new class extends Phema\PhemaSchema
+                {
+                    public function definition(): void
+                    {
+                        throw new RuntimeException('Written by the user.');
+                    }
+
+                    public function migrations(): array
+                    {
+                        return [];
+                    }
+                };
+                PHP);
+            config(['phema.schema_file' => $path]);
+
+            expect(fn () => Artisan::call('phema:load', ['--database' => $database->connection]))
+                ->toThrow(RuntimeException::class, 'Written by the user.');
+        } finally {
+            unlink($path);
             TestDatabase::dropAll([$database]);
         }
     });
