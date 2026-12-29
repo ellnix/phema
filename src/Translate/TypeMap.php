@@ -34,15 +34,20 @@ interface TypeMap
      *   have no signedness, so a signed MySQL key chains integer() or
      *   bigInteger() and autoIncrement();
      * - a counting column (auto-increment or identity) that is the whole
-     *   primary key otherwise uses an "increments" method. The translator
-     *   prints no primary() line exactly when the first call is one;
-     * - any other autoIncrement() is on a column of the primary key, where the
-     *   translator prints the primary() line: Laravel would otherwise add a
+     *   primary key otherwise uses an "increments" method;
+     * - autoIncrement(), alone or through an "increments" method, is only on a
+     *   column of the primary key: without a primary() line Laravel adds a
      *   primary key of its own. An auto-increment column outside the primary
      *   key is a Problem, as is one on MySQL or MariaDB that does not come
      *   first in that key;
      * - an identity column always chains generatedAs(), and autoIncrement()
-     *   only if it is part of the primary key.
+     *   only if it is part of the primary key. generatedAs() alone declares no
+     *   key, also on PostgreSQL.
+     *
+     * When the primary key is one column whose chain starts with an
+     * "increments" method or has autoIncrement(), Laravel declares the key
+     * itself and the translator prints no primary() line: SQLite would reject
+     * the second one. It does print it for a composite key.
      *
      * The Problem has kind "column", the table's name and the column's name.
      *
