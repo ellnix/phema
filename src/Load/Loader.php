@@ -1,0 +1,109 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phema\Load;
+
+use Illuminate\Container\Container;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Migrations\Migrator;
+use Illuminate\Database\Schema\Blueprint;
+use Phema\PhemaSchema;
+use Throwable;
+
+final readonly class Loader
+{
+    public function __construct(
+        private Migrator $migrator,
+    ) {}
+
+    public function load(Connection $connection, PhemaSchema $schema): void
+    {
+        $container = Container::getInstance();
+
+        /** @var array{concrete: \Closure|string, shared: bool}|null $previousBinding */
+        $previousBinding = $container->getBindings()[Blueprint::class] ?? null;
+        $container->bind(Blueprint::class, LoadBlueprint::class);
+        $outerDeferred = LoadBlueprint::suspendDeferred();
+        $name = $connection->getNameWithReadWriteType();
+
+        try {
+            $this->migrator->usingConnection($name, function () use ($name, $schema): void {
+                $connection = $this->migrator->resolveConnection($name ?? '');
+                $this->checkSqlMode($connection);
+                $this->checkCurrentSchema($connection);
+
+                $load = function () use ($connection, $schema): void {
+                    $schema->definition();
+                    LoadBlueprint::buildDeferred();
+                    $this->recordMigrations($connection, $schema);
+                };
+
+                if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
+                    $connection->transaction($load);
+                } else {
+                    $load();
+                }
+            });
+        } finally {
+            LoadBlueprint::restoreDeferred($outerDeferred);
+
+            if ($previousBinding === null) {
+                $container->offsetUnset(Blueprint::class);
+            } else {
+                $container->bind(Blueprint::class, $previousBinding['concrete'], $previousBinding['shared']);
+            }
+        }
+    }
+
+    private function recordMigrations(Connection $connection, PhemaSchema $schema): void
+    {
+        $repository = $this->migrator->getRepository();
+
+        if (! $repository->repositoryExists()) {
+            $repository->createRepository();
+        }
+
+        try {
+            $connection->transaction(function () use ($repository, $schema): void {
+                $recorded = array_fill_keys($repository->getRan(), true);
+                $batch = $repository->getNextBatchNumber();
+
+                foreach ($schema->migrations() as $migration) {
+                    if (isset($recorded[$migration])) {
+                        continue;
+                    }
+
+                    $repository->log($migration, $batch++);
+                    $recorded[$migration] = true;
+                }
+            });
+        } catch (Throwable $exception) {
+            throw LoadFailed::forMigrations($connection->getDriverName(), $exception);
+        }
+    }
+
+    private function checkSqlMode(Connection $connection): void
+    {
+        if (! in_array($connection->getDriverName(), ['mysql', 'mariadb'], true)) {
+            return;
+        }
+
+        $mode = $connection->scalar('select @@session.sql_mode', [], false);
+
+        if (is_string($mode) && in_array('NO_BACKSLASH_ESCAPES', explode(',', $mode), true)) {
+            throw LoadFailed::noBackslashEscapes();
+        }
+    }
+
+    private function checkCurrentSchema(Connection $connection): void
+    {
+        if ($connection->getDriverName() !== 'pgsql') {
+            return;
+        }
+
+        if (! is_string($connection->scalar('select current_schema()', [], false))) {
+            throw LoadFailed::currentSchema();
+        }
+    }
+}

@@ -9,4 +9,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add deterministic, atomic PHP schema file printing and loading (#3).
+- Load a PHP schema into an empty database with `phema:load`.
+- Record loaded migrations so later migration runs continue from the correct batch.
