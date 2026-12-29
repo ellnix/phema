@@ -91,3 +91,9 @@ it('writes a type of an extension that has its own schema', function () {
 it('keeps a negative scale, which PostgreSQL 15 introduced', function () {
     expect(postgresChain(Make::column('n', 'numeric(5,-2)')))->toBe([['decimal', ['n', 5, -2]]]);
 });
+
+it('looks past long strings for a question mark', function () {
+    $sql = "((j ? 'k'::text) AND (length('".str_repeat('a', 60_000)."'::text) > 1))";
+
+    expect(postgresChain(Make::column('g', 'boolean', generated: $sql, stored: true)))->toContain('PDO');
+});

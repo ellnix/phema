@@ -202,7 +202,10 @@ final class PostgresTypes implements TypeMap
      */
     private function hasPlaceholder(string $sql): bool
     {
-        return str_contains((string) preg_replace('/\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*"/', '', $sql), '?');
+        $bare = preg_replace('/\'(?:[^\']++|\'\')*+\'|"(?:[^"]++|"")*+"/', '', $sql);
+
+        // Where the pattern gives up, nothing is known about the expression.
+        return $bare === null || str_contains($bare, '?');
     }
 
     /**

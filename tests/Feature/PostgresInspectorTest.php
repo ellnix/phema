@@ -255,6 +255,31 @@ it('reports what the model cannot hold', function (string $sql, array $keys) {
         "create extension postgis; create table t (a geometry, b float generated always as (a <-> 'POINT(0 0)'::geometry) stored)",
         ['column:t.b'],
     ],
+    // Expressions that need something the file cannot create.
+    'default casting through an extension type' => [
+        "create extension citext; create table t (d text default ('X'::citext)::text)", ['column:t.d'],
+    ],
+    'default calling a function of another schema' => [
+        "create schema other; create function other.f() returns int language sql as 'select 1'; create table t (b int default other.f())",
+        ['column:t.b'],
+    ],
+    'default casting to a type of another schema' => [
+        "create schema other; create type other.mood as enum ('a'); create table t (b text default ('a'::other.mood)::text)",
+        ['column:t.b'],
+    ],
+    'default calling a function that could be ignored' => [
+        "create function f() returns int language sql as 'select 1'; create table t (b int default f())",
+        ['column:t.b', 'function:f'],
+    ],
+    'default naming another table' => ["create table u (a int); create table t (b oid default 'u'::regclass)", ['column:t.b']],
+    'generated column that reads an unlimited varchar' => [
+        "create table t (a varchar, \"B\" varchar, c text generated always as (upper(a) || 'x') stored, d text generated always as (\"B\"::text) stored)",
+        ['column:t.c', 'column:t.d'],
+    ],
+    'a type of another schema that prints like a builtin one' => [
+        'create schema other; create domain other.uuid as text; create table t (a other.uuid); set search_path = public, other, pg_catalog',
+        ['column:t.a'],
+    ],
     // Constraints.
     'check like an enum, but not one' => [
         "create table t (a varchar(255) check (a <> all (array['x', 'y'])), b varchar(255) check (b = 'x' or b = 'y'),
@@ -327,6 +352,69 @@ it('reports the copies of a key that PostgreSQL keeps for each partition of its 
     // Laravel lists the copy next to the key itself; only the copy is a problem.
     expect($reported)->toHaveCount(2)
         ->and(array_values(array_intersect($keys, $reported)))->toBe(array_values(array_diff($reported, ['foreign:t.f'])));
+});
+
+it('reads the same whatever the session is set to', function () {
+    $database = Postgres::database(<<<'SQL'
+        create table t (
+            d date default '2020-01-02', at timestamptz default '2020-01-02 03:04:05+02', f double precision default '0.1234567890123456',
+            s text default 'q\z', b bytea default 'abc', i interval default '1 day 2 hours', g text generated always as ('a\b' || 'c') stored,
+            e varchar(255) check (e in ('x\y', 'z'))
+        );
+        SQL);
+    $inspector = new PostgresInspector;
+    $read = fn (): array => [$inspector->columnFacts(Postgres::connection($database)), $inspector->problems(Postgres::connection($database))];
+    $expected = $read();
+
+    foreach ([
+        "datestyle = 'SQL, DMY'", "intervalstyle = 'iso_8601'", "timezone = 'Asia/Tokyo'", 'extra_float_digits = 0',
+        'standard_conforming_strings = off', 'quote_all_identifiers = on', "bytea_output = 'escape'",
+    ] as $setting) {
+        Postgres::connection($database)->getPdo()->exec("alter database {$database->name} set {$setting}");
+    }
+
+    DB::purge($database->connection);
+
+    expect(data_get($expected[0], 't.d.default'))->toBe('2020-01-02')
+        ->and(data_get($expected[0], 't.s.default'))->toBe('q\\z')
+        ->and($read())->toEqual($expected)
+        // The caller's settings are put back.
+        ->and(Postgres::connection($database)->scalar('show datestyle'))->toBe('SQL, DMY')
+        ->and(Postgres::connection($database)->transactionLevel())->toBe(0);
+});
+
+it('reads through a connection that stringifies what it fetches', function () {
+    $database = Postgres::database('create table t (id serial primary key, a integer generated always as identity); create index i on t (a)');
+    $connection = Postgres::connection($database);
+    $inspector = new PostgresInspector;
+    $expected = [$inspector->indexes($connection), $inspector->columnFacts($connection)];
+    $connection->getPdo()->setAttribute(PDO::ATTR_STRINGIFY_FETCHES, true);
+
+    expect([$inspector->indexes($connection), $inspector->columnFacts($connection)])->toEqual($expected)
+        ->and($inspector->problems($connection))->toBe([]);
+});
+
+it('leaves a transaction of the caller as it was', function () {
+    $connection = Postgres::connection(Postgres::database('create table t (a integer)'));
+
+    $connection->transaction(function () use ($connection) {
+        $connection->statement("set local datestyle = 'German'");
+        (new PostgresInspector)->problems($connection);
+
+        expect($connection->scalar('show datestyle'))->toStartWith('German')
+            ->and($connection->transactionLevel())->toBe(1);
+    });
+});
+
+it('accepts expressions that loading can evaluate', function () {
+    expect(postgresProblemKeys(<<<'SQL'
+        create extension postgis;
+        create extension vector;
+        create table t (
+            v vector(2) default '[1,2]', w vector(2) default array[1, 2]::vector, p geometry(point, 4326) default 'SRID=4326;POINT(1 1)',
+            body text, words tsvector generated always as (to_tsvector('english', body)) stored, u uuid default gen_random_uuid()
+        );
+        SQL))->toBe([]);
 });
 
 it('says why, once for each key', function () {

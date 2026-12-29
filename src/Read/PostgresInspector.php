@@ -45,6 +45,22 @@ final class PostgresInspector implements Inspector
     /** The extensions the loader creates from the column types of a table. */
     private const array LOADED_EXTENSIONS = ['postgis', 'vector'];
 
+    /** How expressions are written: as pg_dump pins it, so that no server or role setting changes the file. */
+    private const string SETTINGS = "set_config('datestyle', 'ISO', true), set_config('intervalstyle', 'postgres', true), "
+        ."set_config('timezone', 'UTC', true), set_config('extra_float_digits', '3', true), "
+        ."set_config('standard_conforming_strings', 'on', true), set_config('quote_all_identifiers', 'off', true), "
+        ."set_config('bytea_output', 'hex', true)";
+
+    /** Built-in objects, which every database has, have lower oids than this. */
+    private const int FIRST_USER_OID = 16384;
+
+    /** Names a type of another schema could pass for, where the search path makes it print bare. */
+    private const array KNOWN_TYPES = [
+        'int2', 'int4', 'int8', 'bool', 'float4', 'float8', 'numeric', 'bpchar', 'varchar', 'text', 'date', 'timestamp',
+        'timestamptz', 'time', 'timetz', 'json', 'jsonb', 'bytea', 'uuid', 'inet', 'macaddr', 'tsvector',
+        'geometry', 'geography', 'vector',
+    ];
+
     private const array BUILTIN_METHODS = ['btree', 'hash', 'gist', 'gin', 'spgist', 'brin'];
 
     private const array SEQUENCE_LIMITS = ['int2' => 32767, 'int4' => 2147483647, 'int8' => PHP_INT_MAX];
@@ -171,13 +187,13 @@ final class PostgresInspector implements Inspector
      * @param  array<string, array<int, ColumnRow>>  $columns
      * @param  array<string, array<int, list<string>>>  $enums  By table name, then column number.
      * @param  array<string, Problem>  $problems
-     * @return array<string, array<string, array{default?: ?string, defaultIsExpression?: bool, autoIncrement: bool, identity: 'always'|'by default'|null, collation: ?string, enum?: list<string>}>>
+     * @return array<string, array<string, array{default?: ?string, defaultIsExpression?: bool, autoIncrement: bool, identity: 'always'|'by default'|null, collation: ?string, generated?: ?string, stored?: bool, enum?: list<string>}>>
      */
     private function readColumns(Connection $connection, array $columns, array $enums, array &$problems): array
     {
         $sequences = $this->sequences($connection);
         [$uses, $users] = $this->sequenceUses($connection);
-        $extensionCalls = $this->extensionCalls($connection);
+        $dependencies = $this->dependencies($connection);
         $used = [];
         $facts = [];
 
@@ -217,7 +233,7 @@ final class PostgresInspector implements Inspector
 
                     if ($sequence !== null && $sequence->owner === $key && $sequence->deptype === 'a'
                         && isset(self::SEQUENCE_LIMITS[$column->typname])
-                        && preg_match("/^nextval\\('(?:[^']|'')*'::regclass\\)$/", $column->expression) === 1) {
+                        && preg_match("/^nextval\\('(?:[^']++|'')*+'::regclass\\)$/", $column->expression) === 1) {
                         $counts = true;
                         $used[$sequence->oid] = true;
 
@@ -249,11 +265,23 @@ final class PostgresInspector implements Inspector
                     }
                 }
 
-                foreach ($extensionCalls[$key] ?? [] as $extension) {
-                    $problem("has an expression that needs the extension {$extension}, which loading does not create");
+                foreach ($dependencies[$key] ?? [] as [$object, $extension]) {
+                    // Loading creates the extension of the column's own type, and with it all that is in it.
+                    if ($extension === null || $extension !== $column->type_extension || ! in_array($extension, self::LOADED_EXTENSIONS, true)) {
+                        $problem("has an expression that uses the {$object}, which loading does not create");
+                    }
                 }
 
-                if (in_array($column->typname, ['geometry', 'geography', 'vector'], true) && $column->type_schema !== 'pg_catalog'
+                if ($column->generation !== '') {
+                    foreach ($ofTable as $other) {
+                        // It is written as text, and then the server drops this cast.
+                        if ($other->type === 'character varying' && str_contains((string) $column->expression, "({$other->quoted})::text")) {
+                            $problem("computes from {$other->name}, a varchar without a length, which is written as text and would change the expression");
+                        }
+                    }
+                }
+
+                if (in_array($column->typname, self::KNOWN_TYPES, true) && $column->type_schema !== 'pg_catalog'
                     && ! in_array($column->type_extension, self::LOADED_EXTENSIONS, true)) {
                     $problem("uses the custom type {$column->type_schema}.{$column->typname}");
                 }
@@ -283,6 +311,12 @@ final class PostgresInspector implements Inspector
                 if ($column->expression !== null && $column->generation === '') {
                     $fact['default'] = $default;
                     $fact['defaultIsExpression'] = $isExpression;
+                }
+
+                // Laravel reads the expression of a generated column in the caller's session.
+                if ($column->generation !== '') {
+                    $fact['generated'] = $column->expression;
+                    $fact['stored'] = $column->generation === 's';
                 }
 
                 if (isset($enums[$table][$number])) {
@@ -315,7 +349,7 @@ final class PostgresInspector implements Inspector
      */
     private function defaultValue(string $expression, object $column): array
     {
-        if (preg_match("/^'((?:[^']|'')*)'::".preg_quote($column->label, '/').'$/', $expression, $match) === 1) {
+        if (preg_match("/^'((?:[^']++|'')*+)'::".preg_quote($column->label, '/').'$/', $expression, $match) === 1) {
             return [str_replace("''", "'", $match[1]), false];
         }
 
@@ -417,34 +451,40 @@ final class PostgresInspector implements Inspector
     }
 
     /**
-     * Expressions that call into an extension.
+     * What defaults and generated expressions use that a database does not
+     * simply have: functions, types and the like that somebody created. Apart
+     * from the sequences, which are read on their own.
      *
-     * @return array<string, list<string>> Extension names by column.
+     * @return array<string, list<array{string, ?string}>> By column: each object and the extension it is part of.
      */
-    private function extensionCalls(Connection $connection): array
+    private function dependencies(Connection $connection): array
     {
-        /** @var list<object{column: string, extension: string}> $rows */
-        $rows = $this->select($connection, self::TABLES.<<<'SQL'
-            select distinct f.adrelid::text || '.' || f.adnum::text as "column", x.extname as extension
-            from tables t
-            join pg_attrdef f on f.adrelid = t.oid
-            join pg_depend u on (u.classid = 'pg_attrdef'::regclass and u.objid = f.oid)
-                -- Before PostgreSQL 15 a generated column notes on itself what it calls.
-                or (u.classid = 'pg_class'::regclass and u.objid = f.adrelid and u.objsubid = f.adnum)
-            join pg_depend m on m.classid = u.refclassid and m.objid = u.refobjid and m.deptype = 'e'
-                and m.refclassid = 'pg_extension'::regclass
-            join pg_extension x on x.oid = m.refobjid
-            where u.refclassid in ('pg_proc'::regclass, 'pg_operator'::regclass)
-            order by 1, 2
-            SQL);
+        /** @var list<object{column: string, object: string, extension: ?string}> $rows */
+        $rows = $this->select($connection, self::TABLES.'select distinct f.adrelid::text || \'.\' || f.adnum::text as "column", '
+            .'pg_describe_object(u.refclassid, u.refobjid, 0) as object, x.extname as extension '
+            .'from tables t join pg_attrdef f on f.adrelid = t.oid '
+            .'join pg_attribute a on a.attrelid = f.adrelid and a.attnum = f.adnum '
+            // Before PostgreSQL 15 a generated column notes on itself what it uses.
+            .'join pg_depend u on (u.classid = \'pg_attrdef\'::regclass and u.objid = f.oid) '
+            .'or (u.classid = \'pg_class\'::regclass and u.objid = f.adrelid and u.objsubid = f.adnum) '
+            .'left join pg_depend m on m.classid = u.refclassid and m.objid = u.refobjid and m.deptype = \'e\' '
+            .'and m.refclassid = \'pg_extension\'::regclass '
+            .'left join pg_extension x on x.oid = m.refobjid '
+            .'where u.refobjid >= '.self::FIRST_USER_OID.' and ('
+            .'u.refclassid in (\'pg_proc\'::regclass, \'pg_operator\'::regclass, \'pg_ts_config\'::regclass, \'pg_ts_dict\'::regclass) '
+            .'or (u.refclassid = \'pg_type\'::regclass and u.refobjid <> a.atttypid) '
+            .'or (u.refclassid = \'pg_collation\'::regclass and u.refobjid <> a.attcollation) '
+            .'or (u.refclassid = \'pg_class\'::regclass and u.refobjid <> f.adrelid '
+            .'and exists (select 1 from pg_class r where r.oid = u.refobjid and r.relkind <> \'S\'))) '
+            .'order by 1, 2');
 
-        $calls = [];
+        $dependencies = [];
 
         foreach ($rows as $row) {
-            $calls[$row->column][] = $row->extension;
+            $dependencies[$row->column][] = [$row->object, $row->extension];
         }
 
-        return $calls;
+        return $dependencies;
     }
 
     /**
@@ -556,15 +596,15 @@ final class PostgresInspector implements Inspector
         }
 
         $name = preg_quote($column->quoted, '/');
-        $literal = "'((?:[^']|'')*)'";
+        $literal = "'((?:[^']++|'')*+)'";
 
         if (preg_match("/^\\(\\({$name}\\)::text = {$literal}::text\\)$/", $expression, $match) === 1) {
             return [str_replace("''", "'", $match[1])];
         }
 
-        $list = "'(?:[^']|'')*'::character varying";
+        $list = "'(?:[^']++|'')*+'::character varying";
 
-        if (preg_match("/^\\(\\({$name}\\)::text = ANY \\(\\(ARRAY\\[({$list}(?:, {$list})*)\\]\\)::text\\[\\]\\)\\)$/", $expression, $match) !== 1) {
+        if (preg_match("/^\\(\\({$name}\\)::text = ANY \\(\\(ARRAY\\[({$list}(?:, {$list})*+)\\]\\)::text\\[\\]\\)\\)$/", $expression, $match) !== 1) {
             return null;
         }
 
@@ -771,7 +811,7 @@ final class PostgresInspector implements Inspector
      */
     private function fullText(string $expression, array $columns): ?array
     {
-        $identifier = '"(?:[^"]|"")+"|[a-z_][a-z0-9_]*';
+        $identifier = '"(?:[^"]++|"")++"|[a-z_][a-z0-9_]*+';
         preg_match_all("/to_tsvector\\('([A-Za-z0-9_]+)'::regconfig, (\\((?:{$identifier})\\)::text|{$identifier})\\)/", $expression, $matches, PREG_SET_ORDER);
 
         $byName = array_column($columns, null, 'quoted');
@@ -1016,16 +1056,31 @@ final class PostgresInspector implements Inspector
     }
 
     /**
-     * Without a current schema every query would quietly find nothing.
+     * pg_get_expr() and format_type() write things the way the session is set,
+     * so every query runs with the settings pg_dump pins, in a transaction that
+     * is rolled back to restore the caller's. Rows travel as JSON, which keeps
+     * numbers and booleans whatever the connection's PDO options say.
      *
      * @return list<mixed>
      */
     private function select(Connection $connection, string $sql): array
     {
-        if ($connection->scalar('select current_schema()', useReadPdo: false) === null) {
-            throw new RuntimeException('PostgreSQL has no current schema; check the search_path of the connection.');
+        $connection->beginTransaction();
+
+        try {
+            $session = $connection->selectFromWriteConnection('select current_schema() is not null as found, '.self::SETTINGS);
+
+            // Without a current schema every query would quietly find nothing.
+            if (! (bool) data_get($session, '0.found')) {
+                throw new RuntimeException('PostgreSQL has no current schema; check the search_path of the connection.');
+            }
+
+            /** @var list<object{result: string}> $rows */
+            $rows = $connection->selectFromWriteConnection("select to_jsonb(q)::text as result from ({$sql}) q");
+        } finally {
+            $connection->rollBack();
         }
 
-        return array_values($connection->selectFromWriteConnection($sql));
+        return array_map(fn (object $row): mixed => json_decode($row->result, flags: JSON_THROW_ON_ERROR), $rows);
     }
 }
