@@ -16,7 +16,8 @@ use Phema\Model\Problem;
  *   the search path are the reader's to report). On PostgreSQL that is the
  *   server's current_schema(), where Schema::create() puts tables, and the
  *   reader, the inspectors and the loader's guard all use it: Laravel's
- *   getCurrentSchemaName() may name a search path entry that does not exist;
+ *   getCurrentSchemaName() may name a search path entry that does not exist.
+ *   Where current_schema() is null, dumping and loading stop with an error;
  * - tables are keyed by their name without the connection prefix, and tables
  *   that do not carry the prefix are left out;
  * - objects owned by an extension are left out;
@@ -61,11 +62,19 @@ interface Inspector
     public function columnFacts(Connection $connection): array;
 
     /**
-     * Foreign key facts that Laravel does not report. Keys are matched against
-     * the names from Schema::getForeignKeys(), which keep the engine's case.
-     * A key without a name (SQLite) has no facts.
+     * Foreign key facts that Laravel hides or gets wrong. Keys are matched
+     * against the names from Schema::getForeignKeys(), which keep the engine's
+     * case. A key without a name (SQLite) has no facts.
+     *
+     * The reader turns Laravel's "no action" into null. MySQL reports that for
+     * an unwritten action, but a MariaDB server reports "restrict", so the
+     * MySQL inspector supplies "onUpdate" and "onDelete" for every key, with
+     * null for an unwritten one. It tells the servers apart with
+     * $connection->isMaria(), since MariaDB can be behind the mysql driver.
      *
      * @return array<string, array<string, array{
+     *     onUpdate?: 'cascade'|'restrict'|'set null'|'set default'|'no action'|null,
+     *     onDelete?: 'cascade'|'restrict'|'set null'|'set default'|'no action'|null,
      *     deferrable?: 'immediate'|'deferred'|null,
      *     notValid?: bool,
      * }>> By table name, then constraint name.

@@ -14,13 +14,10 @@ namespace Phema\Model;
  * "foreign:posts.user_id>users.id", with several columns joined by commas.
  * For the keys in the model the translator builds these names, and numbers
  * exact duplicates "#2", "#3". Engines may list keys in any order, so it first
- * sorts unnamed keys by columns, target and actions, never keeping read order,
- * and prints them in that order.
+ * sorts unnamed keys by columns, target, onDelete and onUpdate, never keeping
+ * read order, and prints them in that order.
  *
- * An action is null when it is what the engine does without a clause. That
- * reads as "restrict" on MariaDB and "no action" elsewhere, and the reader
- * passes null for it. That means a MariaDB server, also behind the mysql
- * driver, so the reader asks $connection->isMaria(), not the driver name.
+ * An action is null when it is what the engine does when none is written.
  */
 final readonly class ForeignKey
 {
