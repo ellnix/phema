@@ -33,8 +33,6 @@ final class SqliteDefinition
     /** @var array<string, true> Words with no known meaning where they stand, in lower case. */
     public array $unknown = [];
 
-    public bool $autoincrement = false;
-
     /** How many checks were seen, enums included: an unnamed one is known by its position. */
     private int $checkCount = 0;
 
@@ -155,9 +153,6 @@ final class SqliteDefinition
                         $this->skip('desc');
                     }
                     break;
-                case 'autoincrement':
-                    $this->autoincrement = true;
-                    break;
                 case 'not':
                     if (! $this->skip('null')) {
                         $this->unknown($word);
@@ -165,6 +160,8 @@ final class SqliteDefinition
                     break;
                 case 'null':
                 case 'unique':
+                    // Which integer keys count up is read from the pragmas.
+                case 'autoincrement':
                     break;
                 case 'check':
                     $column['enum'] = $this->check($constraint, $name) ?? $column['enum'];
@@ -217,11 +214,10 @@ final class SqliteDefinition
                     break;
                 case 'primary':
                 case 'foreign':
-                    $this->skip('key');
-                    $this->indexedColumns();
-                    break;
                 case 'unique':
-                    $this->indexedColumns();
+                    $this->skip('key');
+                    // The index and foreign key pragmas tell the columns and how they are kept.
+                    $this->at++;
                     break;
                 case 'references':
                     $this->references();
@@ -234,18 +230,6 @@ final class SqliteDefinition
                     $this->other($word);
             }
         }
-    }
-
-    /** A list of indexed columns, whose order and collation the index pragmas tell. */
-    private function indexedColumns(): void
-    {
-        foreach (isset($this->tokens[$this->at]) ? $this->tokens[$this->at]->children : [] as $token) {
-            if ($token->keyword() === 'autoincrement') {
-                $this->autoincrement = true;
-            }
-        }
-
-        $this->at++;
     }
 
     private function references(): void
