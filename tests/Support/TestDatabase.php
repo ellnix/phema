@@ -12,6 +12,17 @@ use Throwable;
 
 /**
  * A fresh, empty database of this worktree registered as its own Laravel connection.
+ *
+ * Typical use:
+ *
+ *     $databases = [];
+ *     try {
+ *         $a = $databases[] = TestDatabase::fresh($engine, 'a');
+ *         $b = $databases[] = TestDatabase::fresh($engine, 'b');
+ *         // $a->connection and $b->connection are open at once.
+ *     } finally {
+ *         TestDatabase::dropAll($databases);
+ *     }
  */
 final readonly class TestDatabase
 {
