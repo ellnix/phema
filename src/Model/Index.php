@@ -7,10 +7,10 @@ namespace Phema\Model;
 final readonly class Index
 {
     /**
-     * @param  string  $name  The engine's name, or "primary" for a primary key that has none. SQLite's inline
-     *                        UNIQUE has a reserved name, so it gets the one Laravel's Blueprint would give:
-     *                        lower case, prefixed only with "prefix_indexes". A primary key's name is never
-     *                        printed, since PostgreSQL ignores it and the next dump would differ.
+     * @param  string  $name  The engine's name. SQLite's inline UNIQUE has a reserved name, so it gets the one
+     *                        Laravel's Blueprint would give: lower case, prefixed only with "prefix_indexes".
+     *                        For a primary key it is always "primary", whatever the engine calls it: names of
+     *                        primary keys are not preserved, since PostgreSQL ignores them on load.
      * @param  list<string>  $columns  In index order.
      * @param  'primary'|'unique'|'index'|'fulltext'|'spatial'|'vector'  $kind
      * @param  ?string  $algorithm  Null when it is what the builder method for this kind creates
