@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Phema\Tests\Support;
 
 use RuntimeException;
@@ -38,11 +40,23 @@ final readonly class EngineSelection
                 throw new RuntimeException('SQLite is required for the test suite but cannot be opened.');
             }
 
-            return new EnginePlan(['sqlite'], [
-                'mysql' => 'PHEMA_TEST_ENGINES is not set; only SQLite runs by default.',
-                'mariadb' => 'PHEMA_TEST_ENGINES is not set; only SQLite runs by default.',
-                'pgsql' => 'PHEMA_TEST_ENGINES is not set; only SQLite runs by default.',
-            ]);
+            $run = ['sqlite'];
+            $skip = [];
+
+            foreach (self::SUPPORTED as $engine) {
+                if ($engine === 'sqlite') {
+                    continue;
+                }
+
+                if ($canConnect($engine)) {
+                    $run[] = $engine;
+                } else {
+                    $service = $engine === 'pgsql' ? 'postgres' : $engine;
+                    $skip[$engine] = "{$engine} is not reachable. Start it with: docker compose up -d --wait {$service}";
+                }
+            }
+
+            return new EnginePlan($run, $skip);
         }
 
         foreach ($requested as $engine) {

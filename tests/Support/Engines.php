@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Phema\Tests\Support;
 
 use InvalidArgumentException;
@@ -32,13 +34,13 @@ final class Engines
             $server = self::server($engine);
             $dsn = match ($engine) {
                 'mysql', 'mariadb' => sprintf('mysql:host=%s;port=%d', $server['host'], $server['port']),
-                'pgsql' => sprintf('pgsql:host=%s;port=%d;dbname=postgres;connect_timeout=2', $server['host'], $server['port']),
+                'pgsql' => sprintf('pgsql:host=%s;port=%d;dbname=postgres;connect_timeout=1', $server['host'], $server['port']),
                 default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
             };
 
             $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION];
             if ($engine !== 'pgsql') {
-                $options[PDO::ATTR_TIMEOUT] = 2;
+                $options[PDO::ATTR_TIMEOUT] = 1;
             }
 
             $pdo = new PDO($dsn, $server['user'], $server['password'], $options);

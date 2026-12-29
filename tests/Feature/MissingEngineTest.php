@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Phema\Tests\Support\EnginePlan;
 use Phema\Tests\Support\EngineSelection;
 
@@ -9,10 +11,10 @@ use Phema\Tests\Support\EngineSelection;
  */
 function planFor(array $env, callable $canConnect): EnginePlan
 {
-    return new EngineSelection($env)->plan($canConnect);
+    return (new EngineSelection($env))->plan($canConnect);
 }
 
-test('a local run without the variable requires SQLite and skips the other engines', function () {
+test('a local run requires SQLite, probes the other engines and skips unreachable ones with a start command', function () {
     $probed = [];
 
     $plan = planFor(
@@ -26,11 +28,28 @@ test('a local run without the variable requires SQLite and skips the other engin
 
     expect($plan->run)->toBe(['sqlite'])
         ->and($plan->skip)->toHaveKeys(['mysql', 'mariadb', 'pgsql'])
-        ->and($probed)->toBe(['sqlite']);
+        ->and($probed)->toBe(['sqlite', 'mysql', 'mariadb', 'pgsql'])
+        ->and($plan->skip['mysql'])->toContain('docker compose up -d --wait mysql')
+        ->and($plan->skip['mariadb'])->toContain('docker compose up -d --wait mariadb')
+        ->and($plan->skip['pgsql'])->toContain('docker compose up -d --wait postgres');
+});
 
-    foreach ($plan->skip as $reason) {
-        expect($reason)->toContain('PHEMA_TEST_ENGINES');
-    }
+test('a local run without the variable runs reachable engines and skips only unreachable ones', function () {
+    $probed = [];
+
+    $plan = planFor(
+        ['PHEMA_TEST_ENGINES' => false, 'CI' => false],
+        function (string $engine) use (&$probed): bool {
+            $probed[] = $engine;
+
+            return in_array($engine, ['sqlite', 'mysql', 'pgsql'], true);
+        },
+    );
+
+    expect($plan->run)->toBe(['sqlite', 'mysql', 'pgsql'])
+        ->and($plan->skip)->toHaveKeys(['mariadb'])
+        ->and($probed)->toBe(['sqlite', 'mysql', 'mariadb', 'pgsql'])
+        ->and($plan->skip['mariadb'])->toContain('docker compose up -d --wait mariadb');
 });
 
 test('a local run fails when SQLite is missing', function () {
