@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Tests\Support;
 
+use Closure;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Phema\Dump\SchemaFile;
@@ -20,12 +21,18 @@ final class RoundTrip
      * Creates database A from the DDL, dumps it, loads the file into an empty B
      * and dumps B.
      *
+     * @param  string|Closure(string): void  $setUp  DDL, or a callback given A's connection name.
      * @return array{snapshots: array{array<array-key, mixed>, array<array-key, mixed>}, files: array{string, string}}
      */
-    public static function of(string $engine, string $ddl): array
+    public static function of(string $engine, string|Closure $setUp): array
     {
-        return self::withDatabases($engine, function (TestDatabase $a, TestDatabase $b, string $path) use ($ddl): array {
-            DB::connection($a->connection)->getPdo()->exec($ddl);
+        return self::withDatabases($engine, function (TestDatabase $a, TestDatabase $b, string $path) use ($setUp): array {
+            if ($setUp instanceof Closure) {
+                $setUp($a->connection);
+            } else {
+                DB::connection($a->connection)->getPdo()->exec($setUp);
+            }
+
             $first = self::dump($a, $path);
 
             app(Loader::class)->load(DB::connection($b->connection), app(SchemaFile::class)->load());

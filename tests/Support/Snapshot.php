@@ -61,7 +61,8 @@ final class Snapshot
             $snapshot["{$object['type']} {$object['name']}"] = $object['sql'];
         }
 
-        foreach (self::rows($connection, "select name, type, wr, strict from pragma_table_list where schema = 'main' and name not like 'sqlite\_%' escape '\' order by name") as $table) {
+        // The loader records migrations in a table of its own, which is not part of the structure.
+        foreach (self::rows($connection, "select name, type, wr, strict from pragma_table_list where schema = 'main' and name not like 'sqlite\_%' escape '\' and name <> 'migrations' order by name") as $table) {
             $name = $table['name'];
             $columns = self::rows($connection, 'select name, type, "notnull", dflt_value, pk, hidden from pragma_table_xinfo(?) order by cid', $name);
             $sql = $connection->scalar('select sql from sqlite_master where name = ?', [$name]);
@@ -102,9 +103,15 @@ final class Snapshot
             }
 
             ksort($indexes);
-            $keys = array_map(function (array $key): string {
+            $keys = array_map(function (array $key) use ($connection): string {
                 // SQLite numbers keys from the last one written.
                 unset($key['id']);
+
+                // "references x" without columns means x's primary key, which the file has to name (1.4).
+                if ($key['to'] === '') {
+                    $primary = self::rows($connection, 'select name from pragma_table_xinfo(?) where pk = cast(? as integer)', $key['table'], (string) ((int) $key['seq'] + 1));
+                    $key['to'] = $primary[0]['name'] ?? '';
+                }
 
                 return (string) json_encode($key);
             }, self::rows($connection, 'select id, seq, "table", "from", "to", on_update, on_delete, "match" from pragma_foreign_key_list(?)', $name));
