@@ -48,24 +48,50 @@ test('write resolves a relative path and creates a missing directory', function 
 
 test('write replaces the file atomically', function () {
     $path = SchemaFileTestFiles::path();
+    $file = app(SchemaFile::class);
+    $file->write("<?php return 'old';\n");
+    $oldInode = fileinode($path);
     $php = "<?php return 'new';\n";
-    $files = new class extends Filesystem
+
+    expect($file->write($php))->toBeTrue();
+
+    clearstatcache(true, $path);
+    expect(fileinode($path))->not->toBe($oldInode)
+        ->and(file_get_contents($path))->toBe($php)
+        ->and(glob($path.'*'))->toBe([$path]);
+});
+
+test('a failed temporary write preserves the old file and reports an error', function (int|false $result) {
+    $path = SchemaFileTestFiles::path();
+    $old = "<?php return 'old';\n";
+    app(SchemaFile::class)->write($old);
+    $files = new class($result) extends Filesystem
     {
-        public bool $replaced = false;
+        public function __construct(private int|false $result) {}
 
-        public function replace($path, $content, $mode = null)
+        public function put($path, $contents, $lock = false)
         {
-            $this->replaced = true;
+            trigger_error('Simulated temporary file write failure.', E_USER_WARNING);
 
-            parent::replace($path, $content, $mode);
+            if ($this->result === false) {
+                return false;
+            }
+
+            parent::put($path, substr($contents, 0, $this->result), $lock);
+
+            return $this->result;
         }
     };
     $file = new SchemaFile($files, config(), app());
 
-    expect($file->write($php))->toBeTrue()
-        ->and($files->replaced)->toBeTrue()
-        ->and(file_get_contents($path))->toBe($php);
-});
+    expect(fn () => $file->write("<?php return 'a much longer new schema';\n"))
+        ->toThrow(RuntimeException::class, 'Could not write the complete schema file')
+        ->and(file_get_contents($path))->toBe($old)
+        ->and(glob($path.'*'))->toBe([$path]);
+})->with([
+    'short write' => 5,
+    'failed write' => false,
+]);
 
 test('write keeps the existing file mode', function () {
     $path = SchemaFileTestFiles::path();

@@ -10,6 +10,7 @@ use Illuminate\Filesystem\Filesystem;
 use ParseError;
 use Phema\PhemaSchema;
 use RuntimeException;
+use Throwable;
 use UnexpectedValueException;
 
 /**
@@ -31,7 +32,9 @@ final readonly class SchemaFile
         $path = $this->path();
 
         try {
-            $tokens = token_get_all($php, TOKEN_PARSE);
+            if (token_get_all($php, TOKEN_PARSE) === []) {
+                throw new RuntimeException("Phema generated an empty schema file for [{$path}]; the existing file was not changed.");
+            }
         } catch (ParseError $error) {
             throw new RuntimeException("Phema generated invalid PHP for [{$path}]; the existing file was not changed.", 0, $error);
         }
@@ -42,16 +45,57 @@ final readonly class SchemaFile
 
         $directory = dirname($path);
 
-        if (! $this->files->isDirectory($directory)) {
-            $this->files->makeDirectory($directory, 0755, true);
+        if (! $this->files->isDirectory($directory)
+            && ! $this->files->makeDirectory($directory, 0755, true)) {
+            throw new RuntimeException("Could not create the schema file directory [{$directory}]; the existing file was not changed.");
         }
 
         $permissions = $this->files->isFile($path) ? fileperms($path) : false;
         $mode = $permissions === false ? 0644 : $permissions & 0777;
 
-        $this->files->replace($path, $php, $mode);
+        $this->replace($path, $php, $mode);
 
         return true;
+    }
+
+    /**
+     * Filesystem::replace() does not check its write, so a short write could
+     * otherwise replace a good schema with a partial one.
+     */
+    private function replace(string $path, string $php, int $mode): void
+    {
+        clearstatcache(true, $path);
+        $target = realpath($path) ?: $path;
+        $directory = dirname($target);
+        $temporary = @tempnam($directory, basename($target));
+
+        if ($temporary === false || dirname($temporary) !== $directory) {
+            if ($temporary !== false) {
+                @unlink($temporary);
+            }
+
+            throw new RuntimeException("Could not create a temporary schema file beside [{$path}]; the existing file was not changed.");
+        }
+
+        try {
+            if (! @chmod($temporary, $mode)) {
+                throw new RuntimeException("Could not set permissions on the temporary schema file for [{$path}]; the existing file was not changed.");
+            }
+
+            $written = @$this->files->put($temporary, $php);
+
+            if ($written !== strlen($php)) {
+                throw new RuntimeException("Could not write the complete schema file [{$path}]; the existing file was not changed.");
+            }
+
+            if (! @rename($temporary, $target)) {
+                throw new RuntimeException("Could not replace the schema file [{$path}]; the existing file was not changed.");
+            }
+        } catch (Throwable $error) {
+            @unlink($temporary);
+
+            throw $error;
+        }
     }
 
     public function load(): PhemaSchema
