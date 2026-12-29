@@ -163,16 +163,12 @@ final class SqliteInspector implements Inspector
     }
 
     /**
-     * @return array{default: ?string, defaultIsExpression: bool}
+     * @return array{default: string, defaultIsExpression: bool}
      */
     private function defaultFacts(string $default, bool $grouped): array
     {
         if (preg_match("/\A'(?:[^']|'')*'\z/", $default) === 1) {
             return ['default' => str_replace("''", "'", substr($default, 1, -1)), 'defaultIsExpression' => false];
-        }
-
-        if (strcasecmp($default, 'null') === 0) {
-            return ['default' => null, 'defaultIsExpression' => false];
         }
 
         // The pragma drops the parentheses that SQLite needs around anything but a single value.

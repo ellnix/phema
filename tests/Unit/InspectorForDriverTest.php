@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 use Illuminate\Database\Connection;
 use Phema\Engines;
+use Phema\Read\SqliteInspector;
 use Phema\Tests\Support\FakeInspector;
 use Phema\Tests\Support\FakeTypeMap;
+use Phema\Translate\SqliteTypes;
 
 function connectionFor(string $driver): Connection
 {
@@ -27,3 +29,14 @@ it('says which driver it does not support', function (string $method) {
     (new Engines)->{$method}(connectionFor('oracle'));
 })->with(['inspector', 'typeMap'])
     ->throws(InvalidArgumentException::class, 'Phema does not support the [oracle] database driver.');
+
+it('ships the classes of each engine it supports', function (string $driver) {
+    $engines = new Engines;
+    [$inspector, $types] = match ($driver) {
+        'sqlite' => [SqliteInspector::class, SqliteTypes::class],
+        default => throw new LogicException("No classes expected for {$driver}."),
+    };
+
+    expect($engines->inspector(connectionFor($driver)))->toBeInstanceOf($inspector)
+        ->and($engines->typeMap(connectionFor($driver)))->toBeInstanceOf($types);
+})->with(['sqlite']);

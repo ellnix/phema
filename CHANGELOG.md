@@ -11,3 +11,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Load a PHP schema into an empty database with `phema:load`.
 - Record loaded migrations so later migration runs continue from the correct batch.
+- `phema:dump` writes the database structure to a PHP schema file (SQLite)
