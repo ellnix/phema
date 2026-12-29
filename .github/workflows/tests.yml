@@ -53,6 +53,9 @@ jobs:
           coverage: none
           extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite
           tools: composer:v2
+      - name: Lint PHP files with PHP 8.3
+        if: ${{ matrix.php == '8.3' }}
+        run: find config src tests -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: |
           composer update --with "laravel/framework:${{ matrix.laravel }}" --with "orchestra/testbench:${{ matrix.testbench }}" --${{ matrix.stability }} --no-interaction --prefer-dist
       - run: vendor/bin/pest --ci --fail-on-skipped

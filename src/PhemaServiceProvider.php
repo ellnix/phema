@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Phema;
 
 use Illuminate\Support\ServiceProvider;
