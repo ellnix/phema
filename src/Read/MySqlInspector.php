@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Read;
 
+use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
 use LogicException;
@@ -14,28 +15,58 @@ use UnexpectedValueException;
 
 /**
  * Reads MySQL and MariaDB catalogs. What a server reports depends on the server,
- * so it is asked with isMaria(), never read from the driver name.
+ * so it is asked with isMaria(), never read from the driver name. Every public
+ * method reads with an empty sql_mode, which the modes would otherwise change
+ * the quoting of, and restores the session's.
  *
  * @phpstan-type Row array<string, mixed>
  * @phpstan-type ColumnRow array{table: string, name: string, type: string, dataType: string, charset: ?string,
  *     collation: ?string, default: ?string, expression: bool, generated: ?string, stored: bool, autoIncrement: bool,
- *     onUpdate: ?string, invisible: bool, srid: ?int, enum: ?list<string>, comment: string, unknown: string, period: bool}
+ *     onUpdate: ?string, invisible: bool, srid: ?int, enum: ?list<string>, comment: string, unknown: string, period: bool,
+ *     nullable: bool, garbled: bool}
+ * @phpstan-type Session array{mode: string, charset: string}
  */
 final class MySqlInspector implements Inspector
 {
     /** Character sets the catalog, which is utf8mb3, cannot show completely. */
-    private const array BEYOND_UTF8MB3 = ['utf8mb4', 'utf16', 'utf16le', 'utf32'];
+    private const array BEYOND_UTF8MB3 = ['utf8mb4', 'utf16', 'utf16le', 'utf32', 'gb18030'];
+
+    /** Engines whose table options the catalog or SHOW CREATE TABLE shows completely. */
+    private const array ENGINES = ['innodb', 'myisam', 'memory', 'csv', 'archive', 'blackhole', 'aria'];
 
     private const string QUOTED = "/^'(?:[^'\\\\]|''|\\\\.)*'$/s";
 
     public function indexes(Connection $connection): array
     {
-        return $this->readIndexes($this->mysql($connection))[0];
+        return $this->reading($connection, fn (MySqlConnection $connection): array => $this->readIndexes($connection)[0]);
     }
 
     public function columnFacts(Connection $connection): array
     {
-        $connection = $this->mysql($connection);
+        return $this->reading($connection, $this->readColumnFacts(...));
+    }
+
+    public function foreignKeyFacts(Connection $connection): array
+    {
+        return $this->reading($connection, $this->readForeignKeyFacts(...));
+    }
+
+    public function tableFacts(Connection $connection): array
+    {
+        return $this->reading($connection, $this->readTableFacts(...));
+    }
+
+    public function problems(Connection $connection): array
+    {
+        return $this->reading($connection, $this->readProblems(...));
+    }
+
+    /**
+     * @param  Session  $session
+     * @return array<string, array<string, array{type?: string, default: ?string, defaultIsExpression: bool, autoIncrement: bool, generated: ?string, stored: bool, collation: ?string, srid: ?int, onUpdate: ?string, invisible: bool, enum: ?list<string>}>>
+     */
+    private function readColumnFacts(MySqlConnection $connection, array $session): array
+    {
         $tables = $this->baseTables($connection);
         $columns = $this->columns($connection, $tables);
         $json = $this->jsonColumns($columns, $this->checks($connection, $tables));
@@ -43,14 +74,28 @@ final class MySqlInspector implements Inspector
         $unsure = [];
 
         foreach ($columns as $column) {
+            if ($this->mayBeIncomplete($column)) {
+                $unsure[$column['table']][] = $column;
+            }
+        }
+
+        $stored = [];
+
+        foreach ($unsure as $table => $doubtful) {
+            $stored[$table] = $this->storedDefaults($connection, (string) $table, $doubtful);
+        }
+
+        foreach ($columns as $column) {
             ['table' => $table, 'name' => $name] = $column;
             $isJson = isset($json[$table][$name]);
+            $zero = $this->isImpliedZeroDefault($connection, $column);
             // JSON brings utf8mb4_bin with it; anything else gets the table's collation anyway.
             $implied = $isJson ? 'utf8mb4_bin' : $this->nullableText($tables[$table], 'collation');
 
             $facts[$table][$name] = [
-                ...($isJson ? ['type' => 'json'] : []),
-                'default' => $column['default'],
+                // Also for a longtext: Laravel calls one JSON for any json_valid check.
+                ...($column['dataType'] === 'longtext' ? ['type' => $isJson ? 'json' : $column['type']] : []),
+                'default' => $zero ? null : $stored[$table][$name] ?? $column['default'],
                 'defaultIsExpression' => $column['expression'],
                 'autoIncrement' => $column['autoIncrement'],
                 'generated' => $column['generated'],
@@ -61,25 +106,16 @@ final class MySqlInspector implements Inspector
                 'invisible' => $column['invisible'],
                 'enum' => $column['enum'],
             ];
-
-            if (! $column['expression'] && $column['default'] !== null && str_contains($column['default'], '?')
-                && in_array($column['charset'], self::BEYOND_UTF8MB3, true)) {
-                $unsure[$table][] = $name;
-            }
-        }
-
-        foreach ($unsure as $table => $names) {
-            foreach ($this->storedDefaults($connection, (string) $table, $names) as $name => $default) {
-                $facts[$table][$name]['default'] = $default;
-            }
         }
 
         return $facts;
     }
 
-    public function foreignKeyFacts(Connection $connection): array
+    /**
+     * @return array<string, array<string, array{onUpdate: 'cascade'|'restrict'|'set null'|'set default'|null, onDelete: 'cascade'|'restrict'|'set null'|'set default'|null}>>
+     */
+    private function readForeignKeyFacts(MySqlConnection $connection): array
     {
-        $connection = $this->mysql($connection);
         $facts = [];
 
         foreach ($this->foreignKeys($connection, $this->baseTables($connection)) as $row) {
@@ -92,9 +128,11 @@ final class MySqlInspector implements Inspector
         return $facts;
     }
 
-    public function tableFacts(Connection $connection): array
+    /**
+     * @return array<string, array{comment: string, engine: ?string, collation: ?string}>
+     */
+    private function readTableFacts(MySqlConnection $connection): array
     {
-        $connection = $this->mysql($connection);
         [$engine, $collation] = $this->loadedDefaults($connection);
         $facts = [];
 
@@ -103,7 +141,8 @@ final class MySqlInspector implements Inspector
             $ownCollation = $this->text($row, 'collation');
             $facts[$table] = [
                 'comment' => $this->text($row, 'comment'),
-                'engine' => strcasecmp($ownEngine, $engine) === 0 ? null : $ownEngine,
+                // Null also for an engine problems() refuses, so that ignoring it leaves it out.
+                'engine' => strcasecmp($ownEngine, $engine) === 0 || ! $this->supportsEngine($ownEngine) ? null : $ownEngine,
                 'collation' => $ownCollation === $collation ? null : $ownCollation,
             ];
         }
@@ -111,19 +150,29 @@ final class MySqlInspector implements Inspector
         return $facts;
     }
 
-    public function problems(Connection $connection): array
+    /**
+     * @param  Session  $session
+     * @return list<Problem>
+     */
+    private function readProblems(MySqlConnection $connection, array $session): array
     {
-        $connection = $this->mysql($connection);
         $tables = $this->baseTables($connection);
+        $definitions = [];
+
+        foreach (array_keys($tables) as $table) {
+            $definitions[$table] = $this->definition($connection, (string) $table);
+        }
+
+        $this->assertNothingHidden($connection, $tables, $definitions);
 
         return [
             ...$this->readIndexes($connection)[1],
-            ...$this->columnProblems($connection, $tables),
+            ...$this->columnProblems($connection, $tables, $definitions, $session),
             ...$this->tableProblems($connection),
-            ...$this->constraintProblems($connection, $tables),
+            ...$this->definitionProblems($tables, $definitions),
+            ...$this->constraintProblems($connection, $tables, $definitions),
             ...$this->foreignKeyProblems($connection, $tables),
             ...$this->partitionProblems($connection, $tables),
-            ...$this->attributeProblems($connection, $tables),
             ...$this->objectProblems($connection),
         ];
     }
@@ -176,7 +225,14 @@ final class MySqlInspector implements Inspector
 
                 if ($reason === null && ($type === 'FULLTEXT' || $type === 'VECTOR')) {
                     $definitions[$table] ??= $this->definition($connection, $table);
-                    $reason = $this->definitionProblem($definitions[$table], $name, $this->text($parts[0], 'column_name'), $type);
+                    $reason = match (true) {
+                        $type === 'FULLTEXT' => $definitions[$table]->hasParser($name)
+                            ? 'uses a full-text parser, which the schema builder cannot express'
+                            : null,
+                        // Only MariaDbGrammar creates a vector index.
+                        $connection->getDriverName() !== 'mariadb' => 'is a vector index, which only the mariadb driver can create',
+                        default => $this->vectorProblem($definitions[$table], $name),
+                    };
                 }
 
                 if ($reason !== null) {
@@ -222,39 +278,132 @@ final class MySqlInspector implements Inspector
         };
     }
 
-    /**
-     * A full-text parser and the options of a vector index are in no catalog table.
-     */
-    private function definitionProblem(string $definition, string $index, string $column, string $type): ?string
+    private function vectorProblem(MySqlDefinition $definition, string $index): ?string
     {
-        $key = preg_quote('`'.str_replace('`', '``', $index).'`', '/');
-
-        if ($type === 'FULLTEXT') {
-            return preg_match("/^\\s*FULLTEXT KEY {$key} .*WITH PARSER/m", $definition) === 1
-                ? 'uses a full-text parser, which the schema builder cannot express'
-                : null;
-        }
-
-        $column = preg_quote('`'.str_replace('`', '``', $column).'`', '/');
-
         // What vectorIndex() creates; a server default is not the same.
-        return preg_match("/^\\s*VECTOR KEY {$key} \\({$column}\\) `M`='?6'? `DISTANCE`='?cosine'?(?: COMMENT '.*')?,?$/m", $definition) === 1
+        return preg_match("/^\\(`(?:[^`]|``)*`\\) `M`='?6'? `DISTANCE`='?cosine'?(?: COMMENT '.*')?$/", $definition->keys()[$index] ?? '') === 1
             ? null
             : 'has vector options other than the ones vectorIndex() creates';
     }
 
     /**
+     * A user without the privileges sees no foreign keys in MariaDB's catalog,
+     * which would leave them out without a word.
+     *
      * @param  array<string, Row>  $tables
+     * @param  array<array-key, MySqlDefinition>  $definitions
+     */
+    private function assertNothingHidden(MySqlConnection $connection, array $tables, array $definitions): void
+    {
+        $listed = [];
+
+        foreach ($this->foreignKeys($connection, $tables) as $row) {
+            $listed[$this->text($row, 'table_name')][] = $this->text($row, 'name');
+        }
+
+        foreach ($definitions as $table => $definition) {
+            $hidden = array_diff($definition->foreignKeys(), $listed[$table] ?? []);
+
+            if ($hidden !== []) {
+                throw new RuntimeException("The catalog hides foreign keys of [{$table}] from this user. Dump with a user that also has the REFERENCES or SHOW VIEW privilege.");
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, Row>  $tables
+     * @param  array<array-key, MySqlDefinition>  $definitions
      * @return list<Problem>
      */
-    private function columnProblems(MySqlConnection $connection, array $tables): array
+    private function definitionProblems(array $tables, array $definitions): array
     {
         $problems = [];
-        $definitions = [];
+
+        foreach ($definitions as $table => $definition) {
+            $table = (string) $table;
+
+            foreach ($definition->columns() as $name => $line) {
+                foreach ($definition->unknownOptions($line) as $option) {
+                    $problems[] = new Problem('column', $table, (string) $name, "has [{$option}], which the schema builder cannot express");
+                }
+            }
+
+            foreach ($definition->keys() as $name => $line) {
+                $vector = $definition->contains("VECTOR KEY {$this->quote((string) $name)} (");
+
+                // vectorProblem() judges the options of a vector index.
+                foreach (array_diff($definition->unknownOptions($line), $vector ? ['M', 'DISTANCE'] : []) as $option) {
+                    $reason = "has [{$option}], which the schema builder cannot express";
+                    $problems[] = $name === 'PRIMARY'
+                        ? new Problem('primary', null, $table, $reason)
+                        : new Problem('index', $table, (string) $name, $reason);
+                }
+            }
+
+            // tableProblems() judges what the catalog lists, under the same names.
+            $listed = array_map(strval(...), array_keys($this->options($this->nullableText($tables[$table], 'options') ?? '')));
+            $known = ['engine', 'auto_increment', 'default charset', 'collate', 'comment', ...$listed];
+
+            // Aria writes this default out; another value is listed in create_options.
+            if (strcasecmp($this->text($tables[$table], 'engine'), 'Aria') === 0) {
+                $known[] = 'page_checksum';
+            }
+
+            foreach (array_diff($definition->tableOptions(), $known) as $option) {
+                $problems[] = new Problem('option', $table, $option, "has the table option {$option}, which the schema builder cannot express");
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * @param  array<string, Row>  $tables
+     * @param  array<array-key, MySqlDefinition>  $definitions
+     * @param  Session  $session
+     * @return list<Problem>
+     */
+    private function columnProblems(MySqlConnection $connection, array $tables, array $definitions, array $session): array
+    {
+        $problems = [];
+        $strict = str_contains($session['mode'], 'STRICT_');
 
         foreach ($this->columns($connection, $tables) as $column) {
             ['table' => $table, 'name' => $name] = $column;
             $problem = fn (string $reason): Problem => new Problem('column', $table, $name, $reason);
+
+            if ($column['garbled']) {
+                $problems[] = $problem('has an expression with bytes that are not text');
+            }
+
+            // Also the clause SHOW CREATE TABLE leaves out after "drop default", which rejects rows that omit the column.
+            if ($column['nullable'] && $column['default'] === null && $column['generated'] === null && ! $column['autoIncrement']
+                // MySQL never writes it for these.
+                && ! (! $connection->isMaria() && preg_match('/(?:text|blob)$/', $column['dataType']) === 1)
+                && ! $definitions[$table]->hasDefault($name)) {
+                $problems[] = $problem('is nullable and has no default, which the schema builder cannot express');
+            }
+
+            if ($column['enum'] !== null && $column['collation'] === null) {
+                $problems[] = $problem('is an enum or set of the binary character set, which the schema builder cannot express');
+            }
+
+            if ($strict && ! $this->isImpliedZeroDefault($connection, $column) && $this->isRefusedDate($column, $session['mode'])) {
+                $problems[] = $problem("has the default {$column['default']}, which the sql_mode of this connection refuses");
+            }
+
+            if ($this->mayBeIncomplete($column)) {
+                // MariaDB shows a literal of a NOT NULL column nowhere in full.
+                if ($connection->isMaria() && ! $column['nullable']) {
+                    $problems[] = $problem('has a default with "?", which the catalog also shows for characters such as emoji');
+                } elseif ($session['charset'] !== 'utf8mb4') {
+                    $stored = $this->storedDefaults($connection, $table, [$column])[$name] ?? '';
+
+                    if (preg_match('/[\x{10000}-\x{10FFFF}]/u', $stored) === 1) {
+                        $problems[] = $problem('has a default with characters that the connection charset cannot carry; connect with utf8mb4');
+                    }
+                }
+            }
 
             if ($column['unknown'] !== '') {
                 $problems[] = $problem("has the unknown attribute [{$column['unknown']}]");
@@ -274,13 +423,16 @@ final class MySqlInspector implements Inspector
                 $problems[] = $problem('has a value with "?", which the catalog also shows for characters such as emoji');
             }
 
+            // MariaDB reports the bytes of a non-ASCII string in a default as "xC3xA9", backslashes lost.
+            if ($connection->isMaria() && $column['expression'] && $this->hasHexInString((string) $column['default'])) {
+                $problems[] = $problem('has an expression with a string that the server does not report exactly');
+            }
+
             // MariaDB shows those characters as "?" in expressions too; only the table definition has them.
             if ($connection->isMaria()) {
                 foreach ([$column['generated'], $column['expression'] ? $column['default'] : null] as $expression) {
                     if ($expression !== null && str_contains($expression, '?')) {
-                        $definitions[$table] ??= $this->definition($connection, $table);
-
-                        if (! str_contains($definitions[$table], $expression)) {
+                        if (! str_contains($definitions[$table]->columns()[$name] ?? '', $expression)) {
                             $problems[] = $problem('has an expression that the catalog does not show completely');
                         }
                     }
@@ -322,8 +474,19 @@ final class MySqlInspector implements Inspector
                 continue;
             }
 
+            $engine = $this->text($row, 'engine');
+
+            if (! $this->supportsEngine($engine)) {
+                $problems[] = new Problem('option', $table, 'engine', "uses the engine {$engine}, whose options the catalog does not show");
+            }
+
             $options = $this->options($this->nullableText($row, 'options') ?? '');
             unset($options['partitioned']);
+
+            // What Aria reports for a table that asked for nothing.
+            if (strcasecmp($engine, 'Aria') === 0 && ($options['transactional'] ?? '') === 'transactional=1') {
+                unset($options['transactional']);
+            }
 
             // The loader writes the connection's options only for a table that keeps the connection's engine.
             $written = strcasecmp($this->text($row, 'engine'), $configuredEngine) === 0
@@ -351,15 +514,15 @@ final class MySqlInspector implements Inspector
 
     /**
      * @param  array<string, Row>  $tables
+     * @param  array<array-key, MySqlDefinition>  $definitions
      * @return list<Problem>
      */
-    private function constraintProblems(MySqlConnection $connection, array $tables): array
+    private function constraintProblems(MySqlConnection $connection, array $tables, array $definitions): array
     {
         $checks = $this->checks($connection, $tables);
         $json = $this->jsonColumns($this->columns($connection, $tables), $checks);
         $problems = [];
         $seen = [];
-        $definitions = [];
 
         foreach ($checks as $row) {
             $table = $this->text($row, 'table_name');
@@ -375,7 +538,6 @@ final class MySqlInspector implements Inspector
 
             // MariaDB lists a period as a check, and keys that use it in no catalog.
             if (($row['level'] ?? null) === 'Table') {
-                $definitions[$table] ??= $this->definition($connection, $table);
                 $reason = $this->periodProblem($definitions[$table], $name) ?? $reason;
             }
 
@@ -397,13 +559,13 @@ final class MySqlInspector implements Inspector
         return $problems;
     }
 
-    private function periodProblem(string $definition, string $check): ?string
+    private function periodProblem(MySqlDefinition $definition, string $check): ?string
     {
-        if (! str_contains($definition, "PERIOD FOR {$this->quote($check)} (")) {
+        if (! $definition->contains("PERIOD FOR {$this->quote($check)} (")) {
             return null;
         }
 
-        return str_contains($definition, ' WITHOUT OVERLAPS')
+        return $definition->contains(' WITHOUT OVERLAPS')
             ? 'is a period, which is not supported; without it the unique keys of the table lose WITHOUT OVERLAPS'
             : 'is a period, which is not supported';
     }
@@ -448,56 +610,6 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * MySQL keeps engine attributes outside the catalog tables that list
-     * columns, tables and indexes.
-     *
-     * @param  array<string, Row>  $tables
-     * @return list<Problem>
-     */
-    private function attributeProblems(MySqlConnection $connection, array $tables): array
-    {
-        if ($connection->isMaria()) {
-            return [];
-        }
-
-        $exists = $this->select($connection, 'select table_name as name from information_schema.tables '
-            ."where table_schema = 'information_schema' and table_name = 'COLUMNS_EXTENSIONS'", scoped: false);
-
-        // Added in MySQL 8.0.21, together with the attributes.
-        if ($exists === []) {
-            return [];
-        }
-
-        $reason = 'has an engine attribute, which the schema builder cannot express';
-        $where = '(engine_attribute is not null or secondary_engine_attribute is not null)';
-        $problems = [];
-
-        foreach ($this->inTables($connection, $tables, $this->select($connection,
-            'select table_name as table_name, column_name as name from information_schema.columns_extensions '
-            ."where table_schema = ? and {$where} order by table_name, column_name")) as $row) {
-            $problems[] = new Problem('column', $this->text($row, 'table_name'), $this->text($row, 'name'), $reason);
-        }
-
-        foreach ($this->inTables($connection, $tables, $this->select($connection,
-            'select table_name as table_name from information_schema.tables_extensions '
-            ."where table_schema = ? and {$where} order by table_name")) as $row) {
-            $problems[] = new Problem('option', $this->text($row, 'table_name'), 'engine_attribute', $reason);
-        }
-
-        foreach ($this->inTables($connection, $tables, $this->select($connection,
-            'select table_name as table_name, constraint_name as name from information_schema.table_constraints_extensions '
-            ."where constraint_schema = ? and {$where} order by table_name, constraint_name")) as $row) {
-            $table = $this->text($row, 'table_name');
-            $name = $this->text($row, 'name');
-            $problems[] = $name === 'PRIMARY'
-                ? new Problem('primary', null, $table, $reason)
-                : new Problem('index', $table, $name, $reason);
-        }
-
-        return $problems;
-    }
-
-    /**
      * @return list<Problem>
      */
     private function objectProblems(MySqlConnection $connection): array
@@ -509,8 +621,8 @@ final class MySqlInspector implements Inspector
             $problems[] = new Problem('view', null, $this->text($row, 'name'), 'views are not supported');
         }
 
-        $triggers = $this->select($connection, 'select trigger_name as name, event_object_table as table_name '
-            .'from information_schema.triggers where trigger_schema = ? order by trigger_name');
+        $triggers = $this->ofSchema($connection, $this->select($connection, 'select trigger_schema as in_schema, trigger_name as name, '
+            .'event_object_table as table_name from information_schema.triggers where trigger_schema = ? order by trigger_name'));
 
         foreach ($triggers as $row) {
             $table = $this->text($row, 'table_name');
@@ -520,8 +632,8 @@ final class MySqlInspector implements Inspector
             }
         }
 
-        $routines = $this->select($connection, 'select routine_name as name, routine_type as type '
-            .'from information_schema.routines where routine_schema = ? order by routine_name, routine_type');
+        $routines = $this->ofSchema($connection, $this->select($connection, 'select routine_schema as in_schema, routine_name as name, '
+            .'routine_type as type from information_schema.routines where routine_schema = ? order by routine_name, routine_type'));
         $seen = [];
 
         foreach ($routines as $row) {
@@ -532,11 +644,32 @@ final class MySqlInspector implements Inspector
             $problems[] = new Problem($kind, null, $count > 1 ? "{$name}#{$count}" : $name, 'stored routines are not supported');
         }
 
-        foreach ($this->select($connection, 'select event_name as name from information_schema.events where event_schema = ? order by event_name') as $row) {
+        $events = $this->select($connection, 'select event_schema as in_schema, event_name as name from information_schema.events '
+            .'where event_schema = ? order by event_name');
+
+        foreach ($this->ofSchema($connection, $events) as $row) {
             $problems[] = new Problem('event', null, $this->text($row, 'name'), 'events are not supported');
         }
 
         return $problems;
+    }
+
+    /**
+     * MariaDB matches these schema names regardless of case, also where "app"
+     * and "APP" are two databases.
+     *
+     * @param  list<Row>  $rows
+     * @return list<Row>
+     */
+    private function ofSchema(MySqlConnection $connection, array $rows): array
+    {
+        if ((int) $this->text($this->select($connection, 'select concat(@@lower_case_table_names) as value', scoped: false)[0], 'value') !== 0) {
+            return $rows;
+        }
+
+        $schema = $this->schema($connection);
+
+        return array_values(array_filter($rows, fn (array $row): bool => $this->text($row, 'in_schema') === $schema));
     }
 
     /**
@@ -550,22 +683,23 @@ final class MySqlInspector implements Inspector
         $engine = $this->configuredEngine($connection)[0];
         $engine = $engine === '' ? $this->text($row, 'engine') : $engine;
         $collation = $connection->getConfig('collation');
-
-        if (is_string($collation) && $collation !== '') {
-            return [$engine, $collation];
-        }
-
-        // A charset without a collation gets the charset's default, not the database's.
+        $collation = is_string($collation) ? $collation : '';
         $charset = $connection->getConfig('charset');
 
-        if (is_string($charset) && $charset !== '') {
-            $rows = $this->select($connection, 'select default_collate_name as collation from information_schema.character_sets '
-                .'where character_set_name = ?', [$charset], scoped: false);
-
-            return [$engine, $this->text($rows[0] ?? $row, 'collation')];
+        if (! is_string($charset) || preg_match('/^\w+$/', $charset) !== 1) {
+            return [$engine, $collation === '' ? $this->text($row, 'collation') : $collation];
         }
 
-        return [$engine, $this->text($row, 'collation')];
+        // Asks the server, which knows what "utf8" stands for and which collation a charset gets by default,
+        // not the database's.
+        $named = $this->select($connection, "select charset(convert('a' using {$charset})) as charset, "
+            ."collation(convert('a' using {$charset})) as collation", scoped: false)[0];
+
+        if ($collation === '') {
+            return [$engine, $this->text($named, 'collation')];
+        }
+
+        return [$engine, (string) preg_replace('/^utf8_/', $this->text($named, 'charset').'_', $collation)];
     }
 
     /**
@@ -576,7 +710,7 @@ final class MySqlInspector implements Inspector
     private function configuredEngine(MySqlConnection $connection): array
     {
         $configured = $connection->getConfig('engine');
-        [$engine, $options] = [...preg_split('/\s+/', trim(is_string($configured) ? $configured : ''), 2) ?: [''], ''];
+        [$engine, $options] = [...preg_split('/[\s,]+/', trim(is_string($configured) ? $configured : ''), 2) ?: [''], ''];
 
         return [$engine, $this->options((string) preg_replace('/\s*=\s*/', '=', $options))];
     }
@@ -586,11 +720,12 @@ final class MySqlInspector implements Inspector
      */
     private function options(string $options): array
     {
-        preg_match_all('/([^\s=]+)(?:=("[^"]*"|\'[^\']*\'|[^\s]+))?/', $options, $matches, PREG_SET_ORDER);
+        preg_match_all('/([^\s=,]+)(?:=("[^"]*"|\'[^\']*\'|[^\s,]+))?/', $options, $matches, PREG_SET_ORDER);
         $named = [];
 
         foreach ($matches as $match) {
-            $named[strtolower($match[1])] = $match[0];
+            // MariaDB quotes the options an engine defines.
+            $named[strtolower(trim($match[1], '`'))] = $match[0];
         }
 
         return $named;
@@ -659,7 +794,7 @@ final class MySqlInspector implements Inspector
         $srid = $maria ? '' : ', srs_id as srid';
         $rows = $this->inTables($connection, $tables, $this->select($connection,
             'select table_name as table_name, column_name as name, column_default as column_default, data_type as data_type, '
-            .'column_type as column_type, character_set_name as charset, collation_name as collation, extra as extra, '
+            .'column_type as column_type, is_nullable as is_nullable, character_set_name as charset, collation_name as collation, extra as extra, '
             ."generation_expression as generation_expression, column_comment as comment{$srid} "
             .'from information_schema.columns where table_schema = ? order by table_name, ordinal_position'));
         $srids = $maria ? $this->mariaSrids($connection, $tables) : [];
@@ -675,12 +810,22 @@ final class MySqlInspector implements Inspector
             $generated = $generated === '' ? null : $generated;
             $default = $this->nullableText($row, 'column_default');
 
+            $garbled = false;
+
             if ($maria) {
                 [$default, $expression] = $this->mariaDefault($default);
             } else {
                 $expression = $default !== null && $extra['defaultGenerated'];
-                $default = $expression ? $this->mysqlExpression((string) $default) : $default;
-                $generated = $generated === null ? null : $this->mysqlExpression($generated);
+
+                foreach ([&$default, &$generated] as $key => &$text) {
+                    if ($text !== null && ($key === 1 || $expression)) {
+                        $decoded = $this->mysqlExpression($text);
+                        $garbled = $garbled || $decoded === null;
+                        $text = $decoded ?? $text;
+                    }
+                }
+
+                unset($text);
             }
 
             $columns[] = [
@@ -704,6 +849,8 @@ final class MySqlInspector implements Inspector
                 'unknown' => $extra['unknown'],
                 // The period columns of a system-versioned table, where they are declared.
                 'period' => $maria && ($generated === 'ROW START' || $generated === 'ROW END'),
+                'nullable' => $this->text($row, 'is_nullable') === 'YES',
+                'garbled' => $garbled,
             ];
         }
 
@@ -786,44 +933,116 @@ final class MySqlInspector implements Inspector
     /**
      * MySQL escapes backslashes and quotes of a stored expression once more,
      * and encodes its UTF-8 bytes a second time, as if they were Latin-1.
+     *
+     * @return ?string Null when the bytes are not UTF-8, so that the text cannot be written back.
      */
-    private function mysqlExpression(string $expression): string
+    private function mysqlExpression(string $expression): ?string
     {
-        // A server without the second encoding gives bytes here that are not UTF-8.
         if (preg_match('/^[\x00-\x{FF}]*$/u', $expression) === 1) {
-            $decoded = mb_convert_encoding($expression, 'ISO-8859-1', 'UTF-8');
-            $expression = mb_check_encoding($decoded, 'UTF-8') ? $decoded : $expression;
+            $expression = mb_convert_encoding($expression, 'ISO-8859-1', 'UTF-8');
         }
 
-        return (string) preg_replace('/\\\\([\\\\\'])/', '$1', $expression);
+        return mb_check_encoding($expression, 'UTF-8')
+            ? (string) preg_replace('/\\\\([\\\\\'])/', '$1', $expression)
+            : null;
+    }
+
+    private function hasHexInString(string $expression): bool
+    {
+        preg_match_all("/'(?:[^'\\\\]|''|\\\\.)*'/s", $expression, $strings);
+
+        return preg_grep('/x[0-9A-F]{2}/', $strings[0]) !== [];
     }
 
     /**
-     * The literal defaults as the server applies them, which the catalog may
-     * not show. The outer join gives one row without reading any data.
+     * Whether a literal default is one the catalog may show as "?" where the
+     * column holds another character.
      *
-     * @param  list<string>  $columns
-     * @return array<string, string>
+     * @param  ColumnRow  $column
+     */
+    private function mayBeIncomplete(array $column): bool
+    {
+        return ! $column['expression'] && $column['default'] !== null && str_contains($column['default'], '?')
+            && in_array($column['charset'], self::BEYOND_UTF8MB3, true);
+    }
+
+    /**
+     * MariaDB gives a NOT NULL datetime with ON UPDATE a zero default of its
+     * own, which a strict connection refuses to be told.
+     *
+     * @param  ColumnRow  $column
+     */
+    private function isImpliedZeroDefault(MySqlConnection $connection, array $column): bool
+    {
+        return $connection->isMaria() && ! $column['nullable'] && $column['onUpdate'] !== null
+            && $column['default'] !== null && preg_match('/^0000-00-00 00:00:00(?:\.0+)?$/', $column['default']) === 1;
+    }
+
+    /**
+     * @param  ColumnRow  $column
+     */
+    private function isRefusedDate(array $column, string $mode): bool
+    {
+        if ($column['expression'] || $column['default'] === null || ! in_array($column['dataType'], ['date', 'datetime', 'timestamp'], true)) {
+            return false;
+        }
+
+        return str_starts_with($column['default'], '0000-00-00')
+            ? str_contains($mode, 'NO_ZERO_DATE')
+            : preg_match('/^\d{4}-(?:00-|\d\d-00)/', $column['default']) === 1 && str_contains($mode, 'NO_ZERO_IN_DATE');
+    }
+
+    /**
+     * The literal defaults as the server applies them. MySQL writes them in the
+     * table definition; MariaDB only hands them out through DEFAULT(), which an
+     * outer join answers without reading data, for columns that may be null.
+     *
+     * @param  list<ColumnRow>  $columns
+     * @return array<string, string> Without the columns whose default cannot be had.
      */
     private function storedDefaults(MySqlConnection $connection, string $table, array $columns): array
     {
-        $selects = array_map(fn (string $column, int $i): string => "default({$this->quote($column)}) as d{$i}", $columns, array_keys($columns));
-        $row = $this->select($connection, 'select '.implode(', ', $selects)." from {$this->qualified($connection, $table)} "
-            .'right join (select 1) as phema_one on 1 = 0', scoped: false)[0];
         $defaults = [];
 
-        foreach ($columns as $i => $column) {
-            $defaults[$column] = $this->text($row, "d{$i}");
+        if (! $connection->isMaria()) {
+            $definition = $this->definition($connection, $table);
+
+            foreach ($columns as ['name' => $name]) {
+                $literal = $definition->literalDefault($name) ?? throw new UnexpectedValueException("No default of [{$table}.{$name}] in its definition.");
+                $defaults[$name] = str_starts_with($literal, '0x')
+                    ? (string) hex2bin(substr($literal, 2))
+                    : $this->sqlString($literal);
+            }
+
+            return $defaults;
+        }
+
+        $columns = array_values(array_filter($columns, fn (array $column): bool => $column['nullable']));
+
+        if ($columns === []) {
+            return [];
+        }
+
+        $selects = array_map(
+            fn (array $column, int $i): string => "hex(convert(default({$this->quote($column['name'])}) using utf8mb4)) as d{$i}",
+            $columns,
+            array_keys($columns),
+        );
+        $row = $this->select($connection, 'select '.implode(', ', $selects)." from {$this->qualified($connection, $table)} "
+            .'right join (select 1) as phema_one on 1 = 0', scoped: false)[0];
+
+        foreach ($columns as $i => ['name' => $name]) {
+            $defaults[$name] = (string) hex2bin($this->text($row, "d{$i}"));
         }
 
         return $defaults;
     }
 
-    private function definition(MySqlConnection $connection, string $table): string
+    private function definition(MySqlConnection $connection, string $table): MySqlDefinition
     {
         $row = $this->select($connection, "show create table {$this->qualified($connection, $table)}", scoped: false)[0];
 
-        return $this->text($row, 'create table');
+        return new MySqlDefinition($this->text($row, 'create table'));
     }
 
     private function qualified(MySqlConnection $connection, string $table): string
@@ -856,7 +1075,7 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * MariaDB's JSON is a longtext with a json_valid check of its own.
+     * MariaDB's JSON is a utf8mb4 longtext with a json_valid check of its own.
      *
      * @param  list<ColumnRow>  $columns
      * @param  list<Row>  $checks
@@ -867,7 +1086,7 @@ final class MySqlInspector implements Inspector
         $longtext = [];
 
         foreach ($columns as $column) {
-            if ($column['dataType'] === 'longtext') {
+            if ($column['dataType'] === 'longtext' && $column['charset'] === 'utf8mb4') {
                 $longtext[$column['table']][$column['name']] = true;
             }
         }
@@ -948,11 +1167,46 @@ final class MySqlInspector implements Inspector
         );
     }
 
-    private function mysql(Connection $connection): MySqlConnection
+    /**
+     * @template T
+     *
+     * @param  Closure(MySqlConnection, Session): T  $read
+     * @return T
+     */
+    private function reading(Connection $connection, Closure $read): mixed
     {
-        return $connection instanceof MySqlConnection
-            ? $connection
-            : throw new LogicException('MySqlInspector needs a MySQL or MariaDB connection.');
+        if (! $connection instanceof MySqlConnection) {
+            throw new LogicException('MySqlInspector needs a MySQL or MariaDB connection.');
+        }
+
+        $row = $this->select($connection, 'select @@session.sql_mode as mode, @@session.character_set_results as charset', scoped: false)[0];
+        $session = ['mode' => $this->text($row, 'mode'), 'charset' => $this->nullableText($row, 'charset') ?? 'binary'];
+
+        // Any other charset changes names, comments and defaults on their way here.
+        if (! in_array($session['charset'], ['utf8mb4', 'utf8mb3', 'utf8'], true)) {
+            throw new RuntimeException("The connection reads results as {$session['charset']}; set its charset to utf8mb4.");
+        }
+
+        // MySQL can be told to hide the primary key it generates.
+        $gipk = $connection->isMaria() ? [] : $this->select($connection,
+            "show variables like 'show\\_gipk\\_in\\_create\\_table\\_and\\_information\\_schema'", scoped: false);
+
+        if (($gipk[0]['value'] ?? 'ON') !== 'ON') {
+            throw new RuntimeException('The server hides generated primary keys; set show_gipk_in_create_table_and_information_schema to ON.');
+        }
+
+        $connection->statement("set session sql_mode = ''");
+
+        try {
+            return $read($connection, $session);
+        } finally {
+            $connection->statement('set session sql_mode = ?', [$session['mode']]);
+        }
+    }
+
+    private function supportsEngine(string $engine): bool
+    {
+        return in_array(strtolower($engine), self::ENGINES, true);
     }
 
     private function schema(MySqlConnection $connection): string
