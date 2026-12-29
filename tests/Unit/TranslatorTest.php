@@ -385,8 +385,10 @@ it('numbers unnamed keys alike in either read order when they differ only late i
         foreignKeys: [$a, $b],
     );
 
-    expect(Printed::tables(translated([$posts($second, $first), keyed('users')], 'mysql'))['posts'])
-        ->toBe(Printed::tables(translated([$posts($first, $second), keyed('users')], 'mysql'))['posts']);
+    $forward = Printed::tables(translated([$posts($first, $second), keyed('users')]))['posts'];
+
+    expect($forward)->toHaveCount(3)
+        ->and(Printed::tables(translated([$posts($second, $first), keyed('users')]))['posts'])->toBe($forward);
 })->with([
     'onUpdate' => [Make::foreignKey(null, onUpdate: 'cascade'), Make::foreignKey(null, onUpdate: 'set null')],
     'deferrable' => [Make::foreignKey(null, deferrable: 'deferred'), Make::foreignKey(null, deferrable: 'immediate')],

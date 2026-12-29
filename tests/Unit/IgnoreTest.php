@@ -306,6 +306,19 @@ it('keeps the number of a duplicate key when the one before it is ignored', func
     expect(Printed::problems($translation))->toBe(['foreign:posts.user_id>users.id#2']);
 });
 
+it('reports the key that would take an ignored name in the next dump', function () {
+    $keys = [Make::foreignKey(null, onDelete: 'set null'), Make::foreignKey(null, onDelete: 'cascade')];
+    $tables = [Make::table('posts', [Make::column('user_id', 'bigInteger')], [], $keys), blog()[0]];
+
+    $one = ignoring(['foreign:posts.user_id>users.id'], $tables);
+    $both = ignoring(['foreign:posts.user_id>users.id', 'foreign:posts.user_id>users.id#2'], $tables);
+
+    expect(Printed::problems($one))->toBe(['foreign:posts.user_id>users.id#2'])
+        ->and($one->problems[0]->reason)->toContain('in the next dump')
+        ->and($both->problems)->toBe([])
+        ->and(Printed::tables($both)['posts'])->toBe(["bigInteger('user_id')"]);
+});
+
 it('names a composite unnamed key with its columns joined by commas', function () {
     $posts = Make::table('posts',
         columns: [Make::column('a', 'integer'), Make::column('b', 'integer')],
