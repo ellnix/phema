@@ -32,7 +32,9 @@ interface Inspector
     /**
      * Every index of every table, including the primary key, also where the
      * engine keeps no index object for it. An index with no exact builder
-     * form is not returned here but reported by problems().
+     * form is not returned here but reported by problems(). The name of a
+     * primary key is always "primary", and problems about it are of kind
+     * "primary"; see Problem.
      *
      * @return array<string, list<Index>> By table name.
      */

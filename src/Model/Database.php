@@ -19,7 +19,7 @@ final readonly class Database
 {
     /**
      * @param  list<Table>  $tables  Never the migrations table.
-     * @param  list<string>  $migrations  In the order they were run.
+     * @param  list<string>  $migrations  In no order that means anything; the translator sorts them by name.
      * @param  list<Problem>  $problems  Everything present that the model cannot hold.
      * @param  int  $unprefixedTables  Tables skipped for not carrying the connection prefix.
      */
