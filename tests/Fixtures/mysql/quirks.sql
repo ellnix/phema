@@ -5,7 +5,7 @@ create table `Défauts` (
     `key` varchar(10) default 'key',
     model varchar(100) default 'App\\Models\\User',
     quoted varchar(30) default '\'quoted\'',
-    control varchar(20) default 'a\tb\r\n\0z',
+    control varchar(20) default 'a\tb\r\n\0z\Z',
     emoji varchar(10) default '😀',
     letters varchar(20) default 'Ünï',
     drawn varchar(40) default (concat('😀é', '?\\')),
@@ -37,3 +37,4 @@ create table counted (id int auto_increment, name varchar(10), primary key (id))
 insert into counted (name) values ('a');
 create table hidden_key (id int auto_increment invisible primary key, shown int, both_ int as (1) stored invisible);
 create table documents (config json, amount varchar(20) as (config->>"$.money") virtual, flag int default (json_length(json_array(1, 2))));
+create table marked (a varchar(9) not null default 'a?', b varchar(9) not null default '😀');

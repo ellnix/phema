@@ -5,7 +5,7 @@ create table `Défauts` (
     `key` varchar(10) default 'key',
     model varchar(100) default 'App\\Models\\User',
     quoted varchar(30) default '\'quoted\'',
-    control varchar(20) default 'a\tb\r\n\0z',
+    control varchar(20) default 'a\tb\r\n\0z\Z',
     emoji varchar(10) default '😀',
     letters varchar(20) default 'Ünï',
     drawn varchar(40) default (concat('é', '?\\')),
@@ -44,3 +44,5 @@ create table documents (
     stamped varchar(40) default current_timestamp()
 );
 create table long_keys (body text, title varchar(2000), unique key body_unique (body));
+create table touched (a datetime not null on update current_timestamp, b datetime(3) not null on update current_timestamp(3), c datetime(6) default (current_timestamp(3)));
+create table crashsafe (id int primary key, name varchar(20)) engine=aria;

@@ -250,7 +250,8 @@ foreach (MySql::variants() as $variant) {
             } elseif (MySql::atLeast($a, '11.7')) {
                 $a->statement('create table server (v vector(3) not null, vector index by_default (v))');
                 $a->statement('create table laravel (v vector(3) not null, vector index same (v) M=6 DISTANCE=cosine)');
-                $expected[] = 'index:server.by_default';
+                // Only the mariadb driver can create a vector index at all.
+                array_push($expected, ...($a->getDriverName() === 'mariadb' ? [] : ['index:laravel.same']), ...['index:server.by_default']);
             }
 
             expect(mySqlProblems($a))->toBe($expected);
