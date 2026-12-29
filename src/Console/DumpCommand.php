@@ -10,6 +10,7 @@ use InvalidArgumentException;
 use Phema\Dump\Dumper;
 use Phema\Dump\DumpFailed;
 use Phema\Dump\SchemaFile;
+use Phema\Flags;
 use Phema\Translate\Translation;
 use RuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -20,16 +21,15 @@ final class DumpCommand extends Command
 
     protected $description = 'Dump the database structure into the PHP schema file';
 
-    public function handle(Dumper $dumper, SchemaFile $file, DatabaseManager $databases): int
+    public function handle(Dumper $dumper, SchemaFile $file, DatabaseManager $databases, Flags $flags): int
     {
-        // "off" and "no" from a config file mean what they say.
-        if (! filter_var(config('phema.dumps_enabled'), FILTER_VALIDATE_BOOLEAN)) {
-            $this->components->info('Dumps are disabled by [phema.dumps_enabled]; nothing was written.');
-
-            return self::SUCCESS;
-        }
-
         try {
+            if (! $flags->isOn('phema.dumps_enabled')) {
+                $this->components->info('Dumps are disabled by [phema.dumps_enabled]; nothing was written.');
+
+                return self::SUCCESS;
+            }
+
             $name = $this->option('database');
             $connection = $databases->connection(is_string($name) ? $name : null);
             $path = $file->path();

@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\SQLiteConnection;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Phema\Dump\Dumper;
 use Phema\Dump\DumpFailed;
+use Phema\Flags;
 use Phema\Tests\Support\TestDatabase;
 
 /**
@@ -273,7 +275,7 @@ it('treats "off" and "no" in the config as disabled', function (mixed $setting) 
             ->and($output)->toContain('Dumps are disabled')
             ->and(is_file($path))->toBeFalse();
     });
-})->with(['off', 'no', 'false', '0', null]);
+})->with(['off', 'no', 'false', '0', '', false, null]);
 
 it('shows names as they are in a failure, and what "ignore" left out', function () {
     onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path): void {
@@ -292,5 +294,42 @@ it('shows names as they are in a failure, and what "ignore" left out', function 
             ->and($output)->toContain('is on an expression')
             ->and($output)->toContain('trigger:t.upper')
             ->and($output)->toContain("Left out by \"ignore\":\n  view:skipped\\nview");
+    });
+});
+
+it('refuses a setting that is neither on nor off', function () {
+    onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path): void {
+        config(['phema.dumps_enabled' => 'disabled']);
+
+        [$exit, $output] = phemaDump();
+
+        expect($exit)->toBe(1)
+            ->and($output)->toContain('The [phema.dumps_enabled] configuration value must be true or false.')
+            ->and(is_file($path))->toBeFalse();
+    });
+});
+
+it('reads both on/off settings the same way', function (string $key) {
+    config([$key => 'no']);
+    expect(app(Flags::class)->isOn($key))->toBeFalse();
+
+    config([$key => 'on']);
+    expect(app(Flags::class)->isOn($key))->toBeTrue();
+})->with(['phema.dumps_enabled', 'phema.auto_dump_on_migration']);
+
+it('shows a schema file inside the application relative to it', function () {
+    onTwoDatabases(function (TestDatabase $a, TestDatabase $b): void {
+        config(['phema.schema_file' => 'phema-test/schema.php']);
+
+        try {
+            [, $dumped] = phemaDump();
+            DB::connection($b->connection)->statement('drop table second');
+            Artisan::call('phema:load', ['--database' => $b->connection]);
+
+            expect($dumped)->toContain('Schema dumped to [phema-test/schema.php].')
+                ->and(Artisan::output())->toContain('Loaded [phema-test/schema.php]');
+        } finally {
+            (new Filesystem)->deleteDirectory(base_path('phema-test'));
+        }
     });
 });

@@ -15,7 +15,7 @@ use UnexpectedValueException;
 
 /**
  * Reads a database and writes the schema file, or nothing at all. It does not
- * look at "dumps_enabled": whoever asks for a dump does that.
+ * look at "dumps_enabled": whoever asks for a dump does that, with Flags.
  */
 final readonly class Dumper
 {
