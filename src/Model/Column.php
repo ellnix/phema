@@ -15,7 +15,7 @@ final readonly class Column
      *                               (auto_increment, serial, SQL Server identity). False for a PostgreSQL
      *                               identity column, which $identity describes.
      * @param  'always'|'by default'|null  $identity
-     * @param  ?string  $collation  Null when the column gets this collation from its table anyway.
+     * @param  ?string  $collation  Null when the column gets this collation from its table, database or type anyway.
      * @param  ?string  $generated  The expression as the engine reports it; null for an ordinary column.
      * @param  bool  $stored  Whether a generated column is stored; false for any other column.
      * @param  ?string  $onUpdate  The ON UPDATE expression, for example "CURRENT_TIMESTAMP(2)".

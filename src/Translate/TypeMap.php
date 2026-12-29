@@ -18,22 +18,36 @@ interface TypeMap
 {
     /**
      * The complete chain for one column, or a Problem. Never a near match,
-     * never a default case.
+     * never a default case. $table is what remains after "ignore".
      *
      * The implementer guarantees that:
-     * - the first call creates the column, using Blueprint's own method name,
-     *   so that the translator can switch an integer method to its unsigned
-     *   form for a column referencing an auto-increment column;
+     * - the first call creates the column, using Blueprint's own method name.
+     *   On an engine that reports signedness (MySQL, MariaDB) the reported
+     *   type decides. On the others the translator switches an integer method
+     *   of a foreign key column to its unsigned form, but only if following
+     *   its references, through any number of tables, ends at a column that is
+     *   printed as unsigned;
      * - the following calls carry every other fact of the column, since the
      *   translator adds none. A fact that has no exact call makes the whole
      *   column a Problem;
+     * - "increments" methods are only for unsigned keys and for engines that
+     *   have no signedness, so a signed MySQL key chains integer() or
+     *   bigInteger() and autoIncrement();
      * - a counting column (auto-increment or identity) that is the whole
-     *   primary key is created with an "increments" method. Such a method
-     *   declares the key, so the translator prints no primary() line exactly
-     *   when the first call is one. Any other auto-increment column chains
-     *   autoIncrement(), and the translator prints the primary() line.
+     *   primary key otherwise uses an "increments" method. The translator
+     *   prints no primary() line exactly when the first call is one;
+     * - any other autoIncrement() is on a column of the primary key, where the
+     *   translator prints the primary() line: Laravel would otherwise add a
+     *   primary key of its own. An auto-increment column outside the primary
+     *   key is a Problem, as is one on MySQL or MariaDB that does not come
+     *   first in that key;
+     * - an identity column always chains generatedAs(), and autoIncrement()
+     *   only if it is part of the primary key.
      *
      * The Problem has kind "column", the table's name and the column's name.
+     *
+     * A method that the installed Blueprint may lack (tsvector) is returned
+     * like any other; the translator checks that it exists.
      *
      * @return list<Call>|Problem
      */

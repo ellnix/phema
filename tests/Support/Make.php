@@ -78,8 +78,8 @@ final class Make
     /**
      * @param  list<string>  $columns
      * @param  list<string>  $references
-     * @param  'cascade'|'restrict'|'set null'|'set default'|null  $onUpdate
-     * @param  'cascade'|'restrict'|'set null'|'set default'|null  $onDelete
+     * @param  'cascade'|'restrict'|'set null'|'set default'|'no action'|null  $onUpdate
+     * @param  'cascade'|'restrict'|'set null'|'set default'|'no action'|null  $onDelete
      * @param  'immediate'|'deferred'|null  $deferrable
      */
     public static function foreignKey(

@@ -16,7 +16,9 @@ namespace Phema\Model;
  *
  * Something that belongs to a table has the table set ("index:posts.title",
  * "option:posts.row_format"). A whole table, or an object outside any table,
- * has a null table ("table:posts", "partition:events", "view:report").
+ * has a null table ("table:posts", "partition:events", "view:report"). Of
+ * those, only the kinds "table" and "partition" name a table itself, so only
+ * they are dropped along with an ignored table of that name.
  */
 final readonly class Problem
 {

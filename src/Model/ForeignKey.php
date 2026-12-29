@@ -13,15 +13,22 @@ namespace Phema\Model;
  * Without a name (SQLite), the part after the table is its columns and target,
  * "foreign:posts.user_id>users.id", with several columns joined by commas.
  * For the keys in the model the translator builds these names, and numbers
- * exact duplicates "#2", "#3" in the order of Table::$foreignKeys.
+ * exact duplicates "#2", "#3". Engines may list keys in any order, so it first
+ * sorts unnamed keys by columns, target and actions, never keeping read order,
+ * and prints them in that order.
+ *
+ * An action is null when it is what the engine does without a clause. That
+ * reads as "restrict" on MariaDB and "no action" elsewhere, and the reader
+ * passes null for it.
  */
 final readonly class ForeignKey
 {
     /**
      * @param  list<string>  $columns
-     * @param  list<string>  $references  Columns of the target table, in the order of $columns.
-     * @param  'cascade'|'restrict'|'set null'|'set default'|null  $onUpdate  Null for "no action".
-     * @param  'cascade'|'restrict'|'set null'|'set default'|null  $onDelete  Null for "no action".
+     * @param  list<string>  $references  Columns of the target table, in the order of $columns. Never empty:
+     *                                    where the key names none (SQLite), the reader takes the primary key.
+     * @param  'cascade'|'restrict'|'set null'|'set default'|'no action'|null  $onUpdate
+     * @param  'cascade'|'restrict'|'set null'|'set default'|'no action'|null  $onDelete
      * @param  'immediate'|'deferred'|null  $deferrable  Null when not deferrable, else when it is checked initially.
      */
     public function __construct(

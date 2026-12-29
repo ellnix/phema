@@ -6,7 +6,11 @@ namespace Phema\Model;
 
 /**
  * The comment, engine and collation are null when the loader produces the same
- * value without being told, so that the file stays portable.
+ * value without being told, so that the file stays portable. A table without a
+ * comment has null, also where the engine reports ''.
+ *
+ * Laravel always adds the config's charset, so with a collation the translator
+ * also prints charset(): the part before the first underscore.
  */
 final readonly class Table
 {
