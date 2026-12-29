@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Load;
 
+use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Migrations\Migrator;
@@ -21,7 +22,7 @@ final readonly class Loader
     {
         $container = Container::getInstance();
 
-        /** @var array{concrete: \Closure|string, shared: bool}|null $previousBinding */
+        /** @var array{concrete: Closure|string, shared: bool}|null $previousBinding */
         $previousBinding = $container->getBindings()[Blueprint::class] ?? null;
         $container->bind(Blueprint::class, LoadBlueprint::class);
         $outerDeferred = LoadBlueprint::suspendDeferred();
@@ -42,7 +43,7 @@ final readonly class Loader
                 if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
                     $connection->transaction($load);
                 } else {
-                    $load();
+                    $this->withExplicitTimestamps($connection, $load);
                 }
             });
         } finally {
@@ -53,6 +54,27 @@ final readonly class Loader
             } else {
                 $container->bind(Blueprint::class, $previousBinding['concrete'], $previousBinding['shared']);
             }
+        }
+    }
+
+    /**
+     * With this setting off, MariaDB's default before 10.10, a "not null"
+     * timestamp without a default gets one, and ON UPDATE with it.
+     */
+    private function withExplicitTimestamps(Connection $connection, Closure $load): void
+    {
+        if (! in_array($connection->scalar('select @@session.explicit_defaults_for_timestamp', [], false), [0, '0'], true)) {
+            $load();
+
+            return;
+        }
+
+        $connection->statement('set session explicit_defaults_for_timestamp = 1');
+
+        try {
+            $load();
+        } finally {
+            $connection->statement('set session explicit_defaults_for_timestamp = 0');
         }
     }
 
