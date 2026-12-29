@@ -1,0 +1,18 @@
+<?php
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void
+    {
+        Schema::create('empty', function (Blueprint $table) {});
+    }
+
+    public function migrations(): array
+    {
+        return [];
+    }
+};

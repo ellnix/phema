@@ -1,0 +1,13 @@
+<?php
+
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void {}
+
+    public function migrations(): array
+    {
+        return [];
+    }
+};
