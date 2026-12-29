@@ -1,0 +1,121 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phema\Tests\Support;
+
+use Illuminate\Contracts\Database\Query\Expression;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Grammar;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Phema\Model\Column;
+use Phema\Model\Table;
+use Phema\Read\PostgresInspector;
+use Phema\Translate\Call;
+use Phema\Translate\Raw;
+
+/**
+ * Reads single tables the way the schema reader does, and runs type map chains.
+ */
+final class Postgres
+{
+    /** @var array<string, TestDatabase> By suffix. */
+    private static array $databases = [];
+
+    public static function dropAll(): void
+    {
+        $databases = self::$databases;
+        self::$databases = [];
+        TestDatabase::dropAll($databases);
+    }
+
+    /**
+     * A fresh database made from raw DDL, dropped by dropAll().
+     */
+    public static function database(string $sql, string $which = 'a'): TestDatabase
+    {
+        $database = self::$databases[$which] = TestDatabase::fresh('pgsql', $which);
+        // The DDL is a test's own text, never input.
+        self::connection($database)->getPdo()->exec($sql);
+
+        return $database;
+    }
+
+    /**
+     * The major version, for DDL that older servers do not know.
+     */
+    public static function version(): int
+    {
+        return (int) self::database('select 1')->serverVersion();
+    }
+
+    public static function connection(TestDatabase $database): Connection
+    {
+        return DB::connection($database->connection);
+    }
+
+    public static function table(Connection $connection, string $name): Table
+    {
+        $inspector = new PostgresInspector;
+        $facts = $inspector->columnFacts($connection)[$name] ?? [];
+        $columns = [];
+
+        foreach ($connection->getSchemaBuilder()->getColumns($name) as $column) {
+            $fact = $facts[$column['name']] ?? [];
+
+            $columns[] = new Column(
+                name: $column['name'],
+                type: $column['type'],
+                nullable: $column['nullable'],
+                default: $fact['default'] ?? null,
+                defaultIsExpression: $fact['defaultIsExpression'] ?? false,
+                autoIncrement: $fact['autoIncrement'] ?? false,
+                identity: $fact['identity'] ?? null,
+                collation: $fact['collation'] ?? null,
+                comment: $column['comment'],
+                generated: $column['generation']['expression'] ?? null,
+                stored: ($column['generation']['type'] ?? null) === 'stored',
+                onUpdate: null,
+                invisible: false,
+                srid: null,
+                enum: $fact['enum'] ?? null,
+            );
+        }
+
+        return Make::table($name, $columns, $inspector->indexes($connection)[$name] ?? []);
+    }
+
+    /**
+     * @param  list<Call>  $chain
+     */
+    public static function apply(Blueprint $table, array $chain): void
+    {
+        $target = $table;
+
+        foreach ($chain as $call) {
+            $arguments = array_map(
+                fn (mixed $argument): mixed => $argument instanceof Raw ? self::raw($argument) : $argument,
+                $call->arguments,
+            );
+            /** @var object $target */
+            $target = $target->{$call->method}(...$arguments);
+        }
+    }
+
+    /**
+     * DB::raw() for SQL that was read from a server.
+     */
+    private static function raw(Raw $raw): Expression
+    {
+        return new class($raw->sql) implements Expression
+        {
+            public function __construct(private readonly string $sql) {}
+
+            public function getValue(Grammar $grammar): string
+            {
+                return $this->sql;
+            }
+        };
+    }
+}
