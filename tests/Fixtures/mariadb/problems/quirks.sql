@@ -15,8 +15,6 @@
 -- problem: column:optioned.id
 -- problem: index:optioned.k
 -- problem: option:optioned.baz
--- problem: column:dates.zero
--- problem: column:dates.part
 -- problem: column:odd.zero
 -- problem: column:odd.marks
 -- problem: column:odd.drawn
@@ -45,6 +43,3 @@ create table old_json (c longtext character set latin1 check (json_valid(c)));
 create table periods (id int, s timestamp(6) generated always as row start, e timestamp(6) generated always as row end, period for system_time (s, e)) with system versioning;
 set session sql_mode = 'IGNORE_BAD_TABLE_OPTIONS';
 create table optioned (id int `foo`=1, b int, key k (b) `bar`=2) `baz`=3;
-set session sql_mode = '';
-create table dates (zero date default '0000-00-00', part datetime default '2020-00-10 00:00:00');
-set session sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';

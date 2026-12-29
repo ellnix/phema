@@ -1,3 +1,4 @@
+-- A binary(n) literal default is reported exactly from MariaDB 11; 10.6 reports a lossy one.
 -- Things a server reports oddly, or accepts and migrations never write.
 create table `Défauts` (
     `é` int,

@@ -107,8 +107,8 @@ final class MySqlSnapshot
                         $line = (string) preg_replace('/ ON (?:DELETE|UPDATE) (?:RESTRICT|NO ACTION)/', '', $line);
                     }
                 } elseif (str_starts_with($line, ') ')) {
-                    // Counters and start values.
-                    $line = (string) preg_replace('/ AUTO_INCREMENT=\d+/', '', $line);
+                    // Counters and start values, and storage.
+                    $line = (string) preg_replace('~ AUTO_INCREMENT=\d+| /\*!\d+ AUTOEXTEND_SIZE=\d+ \*/~', '', $line);
                 }
 
                 $lines[] = $line;

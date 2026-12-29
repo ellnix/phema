@@ -85,18 +85,35 @@ foreach (MySql::variants() as $variant) {
         }, ['charset' => 'utf8', 'collation' => 'utf8_unicode_ci']);
     });
 
-    test("{$variant}: refuses what the connection's charset cannot carry", function () use ($variant) {
-        MySql::onDatabases($variant, function (MySqlConnection $a) {
+    test("{$variant}: reads and loads the same whatever the connection's charset", function (string $charset, string $collation) use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) use ($charset) {
             $a->statement("set names 'utf8mb4'");
-            $a->statement("create table t (c varchar(10) default '😀') default character set utf8mb4");
-            $a->statement("set names 'utf8mb3'");
+            $a->statement(<<<'SQL'
+                create table `tàble` (
+                    `é` varchar(10) default '😀é' comment 'é ☃',
+                    choice enum('é', 'ü') default 'é',
+                    drawn varchar(10) default (concat('é', 'x'))
+                ) default character set utf8mb4 collate utf8mb4_unicode_ci comment 'é ☃'
+                SQL);
+            $a->statement("set names '{$charset}'");
 
-            expect(Printed::problems(MySql::translate($a)))->toBe(['column:t.c']);
-        }, ['charset' => 'utf8', 'collation' => 'utf8_unicode_ci']);
+            MySql::roundTrip($a, $b);
 
+            foreach ([$a, $b] as $connection) {
+                expect($connection->scalar('select @@session.character_set_results'))->toBeIn([$charset, "{$charset}mb3"]);
+                $connection->statement("set names 'utf8mb4'");
+            }
+
+            MySql::assertLoadedAs($a, $b);
+        }, ['charset' => $charset, 'collation' => $collation]);
+    })->with([['utf8', 'utf8_unicode_ci'], ['latin1', 'latin1_swedish_ci']]);
+
+    test("{$variant}: names the collation of every table when the config says only \"utf8\"", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
-            expect(fn () => (new MySqlInspector)->problems($a))->toThrow(RuntimeException::class, 'utf8mb4');
-        }, ['charset' => 'latin1', 'collation' => 'latin1_swedish_ci']);
+            $a->statement('create table plain (id int) default character set utf8mb3');
+
+            expect((new MySqlInspector)->tableFacts($a)['plain']['collation'] ?? null)->toStartWith('utf8mb3_');
+        }, ['charset' => 'utf8', 'collation' => null]);
     });
 
     test("{$variant}: reads the same under a sql_mode that changes the quoting, and restores it", function () use ($variant) {
@@ -154,7 +171,7 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
-    test("{$variant}: throws when the server hides generated primary keys", function () use ($variant) {
+    test("{$variant}: names a generated primary key that the server hides", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             if ($a->isMaria()) {
                 // MariaDB generates none.
@@ -163,9 +180,12 @@ foreach (MySql::variants() as $variant) {
                 return;
             }
 
+            $a->statement('set session sql_generate_invisible_primary_key = on');
+            $a->statement('create table keyless (a int)');
             $a->statement('set session show_gipk_in_create_table_and_information_schema = off');
 
-            expect(fn () => (new MySqlInspector)->problems($a))->toThrow(RuntimeException::class, 'show_gipk');
+            expect(Printed::problems(MySql::translate($a)))->toBe(['primary:keyless'])
+                ->and($a->scalar('select @@session.show_gipk_in_create_table_and_information_schema'))->toEqual(0);
         });
     });
 }

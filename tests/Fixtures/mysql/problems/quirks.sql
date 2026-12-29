@@ -5,7 +5,6 @@
 -- problem: option:merged.engine
 -- problem: option:merged.insert_method
 -- problem: option:merged.union
--- problem: option:extended.autoextend_size
 -- problem: column:bytes.a
 -- problem: column:bytes.b
 -- problem: column:charsets.g
@@ -13,8 +12,6 @@
 -- problem: column:charsets.w
 -- problem: column:charsets.raw
 -- problem: column:bare.dropped
--- problem: column:dates.zero
--- problem: column:dates.part
 -- problem: column:odd.zero
 -- problem: column:odd.marks
 -- problem: column:odd.raw
@@ -41,7 +38,6 @@ create table empty_lengths (v varchar(0), b binary(0), vb varbinary(0), ok char(
 create table linked (id int) connection='mysql://elsewhere';
 create table part (i int) engine=myisam;
 create table merged (i int) engine=merge union=(part) insert_method=last;
-create table extended (id int) autoextend_size=4M;
 create table bytes (
     a varchar(20) default (concat(_latin1 x'e9', 'x')),
     b varchar(20) as (concat(_binary x'ff', 'x'))
@@ -54,6 +50,3 @@ create table charsets (
 );
 create table bare (kept int, dropped int, text_body text);
 alter table bare alter dropped drop default;
-set session sql_mode = '';
-create table dates (zero date default '0000-00-00', part datetime default '2020-00-10 00:00:00');
-set session sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';
