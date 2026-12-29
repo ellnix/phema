@@ -234,6 +234,7 @@ it('reports what the model cannot hold', function (string $sql, array $keys) {
     'sequence with another start' => [
         'create table t (a serial primary key); alter sequence t_a_seq start 10', ['option:t.a.sequence'],
     ],
+    'sequence with a cache' => ['create table t (a serial); alter sequence t_a_seq cache 5', ['option:t.a.sequence']],
     'sequence of another type' => [
         "create table t (a int primary key); create sequence s owned by t.a; alter table t alter a set default nextval('s')",
         ['option:t.a.sequence'],
@@ -291,6 +292,15 @@ it('reports what the model cannot hold', function (string $sql, array $keys) {
     ],
     'full-text index in two languages' => [
         "create table t (a text, b text); create index i on t using gin ((to_tsvector('english', a) || to_tsvector('german', b)))",
+        ['index:t.i'],
+    ],
+    'full-text index with more than the columns' => [
+        "create table t (a text); create index i on t using gin ((to_tsvector('english', a) || to_tsvector('english', 'x')))",
+        ['index:t.i'],
+    ],
+    'full-text index that joins its columns the other way round' => [
+        "create table t (a text, b text, c text);
+        create index i on t using gin ((to_tsvector('english', a) || (to_tsvector('english', b) || to_tsvector('english', c))))",
         ['index:t.i'],
     ],
     'extension operator class' => [
