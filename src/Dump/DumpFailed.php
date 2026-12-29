@@ -18,10 +18,10 @@ final class DumpFailed extends RuntimeException
         public readonly Translation $translation,
         string $path,
     ) {
-        $keys = array_map(fn (Problem $problem): string => $problem->key(), $translation->problems);
+        $keys = array_map(fn (Problem $problem): string => self::visible($problem->key()), $translation->problems);
         $width = max([0, ...array_map(mb_strwidth(...), $keys)]);
         $lines = array_map(
-            fn (string $key, Problem $problem): string => '  '.$key.str_repeat(' ', $width - mb_strwidth($key) + 3).$problem->reason,
+            fn (string $key, Problem $problem): string => '  '.$key.str_repeat(' ', $width - mb_strwidth($key) + 3).self::visible($problem->reason),
             $keys,
             $translation->problems,
         );
@@ -35,5 +35,13 @@ final class DumpFailed extends RuntimeException
             'To leave them out, add these keys to "ignore" in config/phema.php.',
             "If your application depends on them, use Laravel's schema:dump instead.",
         ]));
+    }
+
+    /**
+     * A name may hold a newline or a terminal escape, which would break the list.
+     */
+    public static function visible(string $text): string
+    {
+        return addcslashes($text, "\0..\37\177");
     }
 }

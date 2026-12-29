@@ -22,7 +22,8 @@ final class DumpCommand extends Command
 
     public function handle(Dumper $dumper, SchemaFile $file, DatabaseManager $databases): int
     {
-        if (! config('phema.dumps_enabled')) {
+        // "off" and "no" from a config file mean what they say.
+        if (! filter_var(config('phema.dumps_enabled'), FILTER_VALIDATE_BOOLEAN)) {
             $this->components->info('Dumps are disabled by [phema.dumps_enabled]; nothing was written.');
 
             return self::SUCCESS;
@@ -60,7 +61,7 @@ final class DumpCommand extends Command
             $this->line('Left out by "ignore":');
 
             foreach ($translation->leftOut as $key) {
-                $this->line('  '.OutputFormatter::escape($key));
+                $this->line('  '.OutputFormatter::escape(DumpFailed::visible($key)));
             }
         }
 

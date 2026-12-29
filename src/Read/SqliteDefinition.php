@@ -10,17 +10,18 @@ namespace Phema\Read;
  * This is no SQL parser. It walks the clauses it knows and collects every
  * other word, so anything it does not understand stops the dump.
  *
- * @phpstan-type Column array{collation: ?string, generated: ?string, enum: ?list<string>, groupedDefault: bool}
+ * @phpstan-type Column array{collation: ?string, generated: ?string, enum: ?list<string>, groupedDefault: ?string}
  */
 final class SqliteDefinition
 {
+    // Possessive throughout: a long literal or comment would otherwise exhaust PCRE's stack.
     private const string TOKENS = <<<'REGEX'
-    ~(?<space>\s+|--[^\n]*|/\*.*?(?:\*/|$))
-    |(?<blob>[xX]'[^']*')
-    |(?<string>'(?:[^']|'')*')
-    |(?<quoted>"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\])
-    |(?<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)
-    |(?<word>[A-Za-z_\x80-\xff][A-Za-z0-9_$\x80-\xff]*)
+    ~(?<space>\s++|--[^\n]*+|/\*(?:[^*]++|\*(?!/))*+(?:\*/|$))
+    |(?<blob>[xX]'[^']*+')
+    |(?<string>'(?:[^']++|'')*+')
+    |(?<quoted>"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`|\[[^\]]*+\])
+    |(?<number>0[xX][0-9a-fA-F_]++|(?:\d[\d_]*+(?:\.[\d_]*+)?|\.\d[\d_]*+)(?:[eE][+-]?\d[\d_]*+)?)
+    |(?<word>[A-Za-z_\x80-\xff][A-Za-z0-9_$\x80-\xff]*+)
     |(?<punct>.)~sx
     REGEX;
 
@@ -124,12 +125,17 @@ final class SqliteDefinition
 
     private function column(): void
     {
-        $this->at++; // The name.
-        $column = ['collation' => null, 'generated' => null, 'enum' => null, 'groupedDefault' => false];
+        $column = ['collation' => null, 'generated' => null, 'enum' => null, 'groupedDefault' => null];
+
+        if (! in_array($this->kind(), ['word', 'quoted', 'string'], true)) {
+            $this->unknown($this->peek());
+        }
+
         $name = $this->tokens[0]->name();
+        $this->at++;
 
         // The declared type: any words up to the first constraint, and its size.
-        while ($this->at < count($this->tokens) && ! in_array($this->peek(), [
+        while (in_array($this->kind(), ['word', 'quoted', 'string', 'group'], true) && ! in_array($this->peek(), [
             'constraint', 'primary', 'not', 'null', 'unique', 'check', 'default', 'collate', 'references', 'generated', 'as',
         ], true)) {
             $this->at++;
@@ -155,7 +161,7 @@ final class SqliteDefinition
                     break;
                 case 'not':
                     if (! $this->skip('null')) {
-                        $this->unknown($word);
+                        $this->other($word);
                     }
                     break;
                 case 'null':
@@ -164,14 +170,15 @@ final class SqliteDefinition
                 case 'autoincrement':
                     break;
                 case 'check':
-                    $column['enum'] = $this->check($constraint, $name) ?? $column['enum'];
+                    // A second list of values narrows the first, which enum() cannot say.
+                    $column['enum'] = $this->check($constraint, $column['enum'] === null ? $name : null) ?? $column['enum'];
                     break;
                 case 'default':
                     if (! $this->skip('+')) {
                         $this->skip('-');
                     }
 
-                    $column['groupedDefault'] = $this->kind() === 'group';
+                    $column['groupedDefault'] = $this->kind() === 'group' ? $this->tokens[$this->at]->text : null;
                     $this->at++;
                     break;
                 case 'collate':
@@ -241,13 +248,6 @@ final class SqliteDefinition
         }
 
         while ($this->skip('on')) {
-            if ($this->skip('conflict')) {
-                $this->unknown('conflict');
-                $this->at++;
-
-                continue;
-            }
-
             $event = $this->take();
 
             if (! in_array($event, ['delete', 'update'], true)) {

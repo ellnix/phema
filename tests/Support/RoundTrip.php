@@ -22,6 +22,7 @@ final class RoundTrip
      * and dumps B.
      *
      * @param  string|Closure(string): void  $setUp  DDL, or a callback given A's connection name.
+     *                                               The first snapshot is what section 2.3 makes of A, the second is B as it is.
      * @return array{snapshots: array{array<array-key, mixed>, array<array-key, mixed>}, files: array{string, string}}
      */
     public static function of(string $engine, string|Closure $setUp): array
@@ -38,7 +39,7 @@ final class RoundTrip
             app(Loader::class)->load(DB::connection($b->connection), app(SchemaFile::class)->load());
 
             return [
-                'snapshots' => [Snapshot::of($a), Snapshot::of($b)],
+                'snapshots' => [Snapshot::of($a, source: true), Snapshot::of($b)],
                 'files' => [$first, self::dump($b, $path)],
             ];
         });

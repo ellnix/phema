@@ -262,3 +262,35 @@ it('says which SQLite it needs', function () {
             ->and(is_file($path))->toBeFalse();
     });
 });
+
+it('treats "off" and "no" in the config as disabled', function (mixed $setting) {
+    onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path) use ($setting): void {
+        config(['phema.dumps_enabled' => $setting]);
+
+        [$exit, $output] = phemaDump();
+
+        expect($exit)->toBe(0)
+            ->and($output)->toContain('Dumps are disabled')
+            ->and(is_file($path))->toBeFalse();
+    });
+})->with(['off', 'no', 'false', '0', null]);
+
+it('shows names as they are in a failure, and what "ignore" left out', function () {
+    onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path): void {
+        config(['phema.ignore' => ['view:skipped*']]);
+        $connection = DB::connection($a->connection);
+        $connection->statement("create view \"a<info>b\nc\" as select 1");
+        $connection->statement("create view \"skipped\nview\" as select 1");
+        $connection->statement('create table t (a integer)');
+        $connection->statement('create index on_expression on t (abs(a))');
+        $connection->statement('create trigger upper after insert on T begin select 1; end');
+
+        [$exit, $output] = phemaDump();
+
+        expect($exit)->toBe(1)
+            ->and($output)->toContain('view:a<info>b\nc        views are not supported')
+            ->and($output)->toContain('is on an expression')
+            ->and($output)->toContain('trigger:t.upper')
+            ->and($output)->toContain("Left out by \"ignore\":\n  view:skipped\\nview");
+    });
+});

@@ -10,8 +10,9 @@ use Phema\Model\Problem;
 use Phema\Model\Table;
 
 /**
- * SQLite has forgotten string lengths and integer sizes, so each declared type
- * stands for the widest builder method that creates it.
+ * SQLite has forgotten string lengths, integer sizes and precisions. Each
+ * declared type is written as one of the builder methods that create it, for
+ * integers the widest.
  */
 final readonly class SqliteTypes implements TypeMap
 {
@@ -103,6 +104,10 @@ final readonly class SqliteTypes implements TypeMap
 
         if (str_contains(implode('', $values), '\\')) {
             return 'has an enum value with a backslash, which Laravel cannot write';
+        }
+
+        if (str_contains($column->name, '"')) {
+            return 'is an enum with a quote in its name, which Laravel does not escape inside the check';
         }
 
         // Laravel does not escape the values itself.

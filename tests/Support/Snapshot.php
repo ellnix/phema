@@ -11,22 +11,24 @@ use RuntimeException;
 
 /**
  * The native catalog of a database, without our reader: the evidence a round
- * trip compares. Only the differences of section 2.3 may be normalised, on
- * both sides, each with a comment naming it.
+ * trip compares. Only the differences of section 2.3 may be normalised, in
+ * expected(), each with a comment naming it.
  *
  * An engine adds an arm here. One that runs a program must check its exit code.
  */
 final class Snapshot
 {
     /**
+     * @param  bool  $source  Applies section 2.3, giving what a load of this database must look like.
+     *                        A loaded database is taken as it is.
      * @return array<array-key, mixed> Never empty, so that two failed snapshots cannot compare equal.
      */
-    public static function of(TestDatabase $database): array
+    public static function of(TestDatabase $database, bool $source = false): array
     {
         $connection = DB::connection($database->connection);
 
         $snapshot = match ($database->engine) {
-            'sqlite' => self::sqlite($connection),
+            'sqlite' => self::sqlite($connection, $source),
             default => throw new InvalidArgumentException("No snapshot for [{$database->engine}] yet."),
         };
 
@@ -53,7 +55,7 @@ final class Snapshot
      *
      * @return array<string, mixed>
      */
-    private static function sqlite(Connection $connection): array
+    private static function sqlite(Connection $connection, bool $source): array
     {
         $snapshot = [];
 
@@ -66,40 +68,30 @@ final class Snapshot
             $name = $table['name'];
             $columns = self::rows($connection, 'select name, type, "notnull", dflt_value, pk, hidden from pragma_table_xinfo(?) order by cid', $name);
             $sql = $connection->scalar('select sql from sqlite_master where name = ?', [$name]);
-            $sql = is_string($sql) ? $sql : '';
-            $lonePrimary = count(array_filter($columns, fn (array $column): bool => $column['pk'] !== '0')) === 1;
+            $words = self::words(is_string($sql) ? $sql : '');
+            $indexes = [];
+            $primary = [];
 
-            foreach ($columns as &$column) {
-                // 2.3: a type name in another case.
-                $column['type'] = strtolower($column['type']);
-                $isPrimary = $column['pk'] !== '0';
+            foreach ($columns as $position => $column) {
+                // The pragma upper-cases the standard names, however they were written (2.3: case).
+                $columns[$position]['type'] = strtolower($column['type']);
 
-                // 2.3: int, tinyint, smallint, mediumint and bigint become integer.
-                if (! $isPrimary && in_array($column['type'], ['int', 'tinyint', 'smallint', 'mediumint', 'bigint'], true)) {
-                    $column['type'] = 'integer';
-                }
-
-                // 2.3: INTEGER PRIMARY KEY becomes bigIncrements, which says "not null" about the rowid.
-                if ($isPrimary && $lonePrimary && $column['type'] === 'integer') {
-                    $column['notnull'] = '1';
+                if ($column['pk'] !== '0') {
+                    $primary[] = $position;
                 }
             }
-            unset($column);
-
-            $indexes = [];
 
             foreach (self::rows($connection, 'select name, "unique", origin, partial from pragma_index_list(?)', $name) as $index) {
-                // The primary key is in the columns' "pk".
-                if ($index['origin'] === 'pk') {
-                    continue;
-                }
-
                 $parts = self::rows($connection, 'select name, "desc", coll from pragma_index_xinfo(?) where key = 1 order by seqno', $index['name']);
-                // 2.3: an inline UNIQUE gets the name Laravel would give it.
-                $indexName = $index['origin'] === 'u'
-                    ? str_replace(['-', '.'], '_', strtolower($name.'_'.implode('_', array_column($parts, 'name')).'_unique'))
-                    : $index['name'];
-                $indexes[$indexName] = [$index['unique'], $index['partial'], $parts];
+                // SQLite numbers the indexes it names itself in the order of the text.
+                $indexName = match (true) {
+                    $index['origin'] === 'pk' => 'primary',
+                    // 2.3: an inline UNIQUE gets the name Laravel would give it.
+                    $source && $index['origin'] === 'u' => str_replace(['-', '.'], '_', strtolower($name.'_'.implode('_', array_column($parts, 'name')).'_unique')),
+                    default => $index['name'],
+                };
+                $origin = $source && $index['origin'] === 'u' ? 'c' : $index['origin'];
+                $indexes[$indexName] = [$origin, $index['unique'], $index['partial'], $parts];
             }
 
             ksort($indexes);
@@ -116,25 +108,123 @@ final class Snapshot
                 return (string) json_encode($key);
             }, self::rows($connection, 'select id, seq, "table", "from", "to", on_update, on_delete, "match" from pragma_foreign_key_list(?)', $name));
             sort($keys);
+            $autoincrement = in_array('autoincrement', $words, true);
+            // A lone integer key without an index of its own is the rowid.
+            $rowid = count($primary) === 1 && ! isset($indexes['primary']) && $columns[$primary[0]]['type'] === 'integer';
 
-            preg_match_all('/\bcollate\s+["\'`]?(\w+)/i', $sql, $collations);
-            preg_match_all('/\bas\s*\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)(\s*stored)?/i', $sql, $generated, PREG_SET_ORDER);
-            preg_match_all('/\bcheck\s*\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/i', $sql, $checks);
+            if ($source) {
+                foreach ($columns as $position => $column) {
+                    // 2.3: int, tinyint, smallint, mediumint and bigint become integer.
+                    if ($column['pk'] === '0' && in_array($column['type'], ['int', 'tinyint', 'smallint', 'mediumint', 'bigint'], true)) {
+                        $columns[$position]['type'] = 'integer';
+                    }
+                }
+
+                // 2.3: INTEGER PRIMARY KEY becomes bigIncrements, which says "not null" and AUTOINCREMENT.
+                if ($rowid) {
+                    $columns[$primary[0]]['notnull'] = '1';
+                    $autoincrement = true;
+                }
+            }
 
             $snapshot["table {$name}"] = [
                 'options' => [$table['type'], $table['wr'], $table['strict']],
                 'columns' => $columns,
                 'indexes' => $indexes,
                 'foreignKeys' => $keys,
-                // 2.3: without AUTOINCREMENT a lone integer primary key gains it.
-                'autoincrement' => preg_match('/\bautoincrement\b/i', $sql) === 1
-                    || ($lonePrimary && array_filter($columns, fn (array $column): bool => $column['pk'] !== '0' && $column['type'] === 'integer') !== []),
-                'collations' => array_map('strtolower', $collations[1]),
-                'generated' => array_map(fn (array $match): array => [$match[1], isset($match[2])], $generated),
-                'checks' => $checks[1],
+                'autoincrement' => $autoincrement,
+                'collations' => $table['type'] === 'table' ? self::collations($connection, $name, array_column($columns, 'name')) : [],
+                'generated' => self::clauses($words, 'as'),
+                'checks' => self::clauses($words, 'check'),
+                // Nothing else shows these.
+                'clauses' => array_map(fn (string $word): int => count(array_keys($words, $word, true)), ['conflict', 'deferrable', 'initially']),
             ];
         }
 
         return $snapshot;
+    }
+
+    /**
+     * The tokens of a statement without comments; bare words in lower case,
+     * quoted text as written, so that neither passes for the other.
+     *
+     * @return list<string>
+     */
+    private static function words(string $sql): array
+    {
+        preg_match_all('~(?<comment>--[^\n]*+|/\*(?:[^*]++|\*(?!/))*+\*/)|(?<quoted>\'(?:[^\']++|\'\')*+\'|"(?:[^"]++|"")*+"|`[^`]*+`|\[[^\]]*+\])|(?<word>\w++)|(?<punct>\S)~s', $sql, $matches, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL);
+        $words = [];
+
+        foreach ($matches as $match) {
+            $word = $match['quoted'] ?? $match['punct'] ?? (isset($match['word']) ? strtolower($match['word']) : null);
+
+            if ($word !== null) {
+                $words[] = $word;
+            }
+        }
+
+        return $words;
+    }
+
+    /**
+     * Every "keyword (...)", parentheses to any depth.
+     *
+     * @param  list<string>  $words
+     * @return list<string> Followed by "stored" where the text says so.
+     */
+    private static function clauses(array $words, string $keyword): array
+    {
+        $clauses = [];
+
+        foreach ($words as $start => $word) {
+            if ($word !== $keyword || ($words[$start + 1] ?? null) !== '(') {
+                continue;
+            }
+
+            $depth = 0;
+
+            for ($at = $start + 1; $at < count($words); $at++) {
+                $depth += match ($words[$at]) {
+                    '(' => 1,
+                    ')' => -1,
+                    default => 0,
+                };
+
+                if ($depth === 0) {
+                    break;
+                }
+            }
+
+            $clause = implode(' ', array_slice($words, $start + 2, $at - $start - 2));
+            $clauses[] = ($words[$at + 1] ?? null) === 'stored' ? "{$clause} stored" : $clause;
+        }
+
+        return $clauses;
+    }
+
+    /**
+     * SQLite tells a column's collation only through an index on it.
+     *
+     * @param  list<string>  $columns
+     * @return list<string>
+     */
+    private static function collations(Connection $connection, string $table, array $columns): array
+    {
+        $quoted = fn (string $name): string => '"'.str_replace('"', '""', $name).'"';
+        $collations = [];
+        $connection->beginTransaction();
+
+        try {
+            foreach ($columns as $column) {
+                $connection->statement("create index snapshot_probe on {$quoted($table)} ({$quoted($column)})");
+                $probe = self::rows($connection, "select coll from pragma_index_xinfo('snapshot_probe') where key = 1");
+                $collations[] = strtolower($probe[0]['coll'] ?? '');
+                $connection->statement('drop index snapshot_probe');
+            }
+        } finally {
+            $connection->rollBack();
+        }
+
+        return $collations;
     }
 }

@@ -17,7 +17,10 @@ use Phema\Translate\SqliteTypes;
 it('creates a column with the declared type it was chosen for', function (string $declared, string $method, ?string $expected = null) {
     $result = RoundTrip::of('sqlite', "create table t (id integer primary key autoincrement not null, c {$declared})");
 
-    expect($result['files'][0])->toContain("\$table->{$method}('c'")
+    $sizes = ['string' => ', 255', 'float' => ', 53', 'decimal' => ', 38, 10', 'dateTime' => ', 0', 'time' => ', 0'][$method] ?? '';
+    $end = $method === 'enum' ? ', [' : "{$sizes})";
+
+    expect($result['files'][0])->toContain("\$table->{$method}('c'{$end}")
         ->and(data_get($result['snapshots'][0], 'table t.columns.1.type'))->toBe($expected ?? strtolower($declared))
         ->and($result['snapshots'][1])->toBe($result['snapshots'][0])
         ->and($result['files'][1])->toBe($result['files'][0]);

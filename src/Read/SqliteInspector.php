@@ -41,7 +41,8 @@ final class SqliteInspector implements Inspector
 
             $definition = SqliteDefinition::parse($table['sql']);
             // An integer primary key counts up only as the rowid, which needs no index of its own.
-            $indexedKey = in_array('pk', array_column($this->rows($connection, 'select origin from pragma_index_list(?)', $table['real']), 'origin'), true);
+            // WITHOUT ROWID is a problem of its own; ignored, the table is an ordinary one.
+            $indexedKey = ! $table['withoutRowid'] && $this->hasKeyIndex($connection, $table);
 
             foreach ($this->columns($connection, $table['real']) as $position => $column) {
                 $written = $definition->columns[$position] ?? null;
@@ -57,7 +58,7 @@ final class SqliteInspector implements Inspector
                 }
 
                 if ($column['dflt_value'] !== '') {
-                    $fact += $this->defaultFacts($column['dflt_value'], $written['groupedDefault'] ?? false);
+                    $fact += $this->defaultFacts($column['dflt_value'], $written['groupedDefault'] ?? null);
                 }
 
                 if (in_array($column['hidden'], ['2', '3'], true)) {
@@ -107,7 +108,7 @@ final class SqliteInspector implements Inspector
 
             array_push(
                 $problems,
-                ...$this->textProblems($connection, $table),
+                ...$this->textProblems($table),
                 ...$this->indexesOf($connection, $table, $taken)[1],
             );
         }
@@ -168,16 +169,26 @@ final class SqliteInspector implements Inspector
     }
 
     /**
+     * @param  SqliteTable  $table
+     */
+    private function hasKeyIndex(Connection $connection, array $table): bool
+    {
+        return in_array('pk', array_column($this->rows($connection, 'select origin from pragma_index_list(?)', $table['real']), 'origin'), true);
+    }
+
+    /**
+     * @param  ?string  $group  What stands in the parentheses of a grouped default, as written: the pragma
+     *                          drops them, and the newline that ends a comment before the closing one.
      * @return array{default: string, defaultIsExpression: bool}
      */
-    private function defaultFacts(string $default, bool $grouped): array
+    private function defaultFacts(string $default, ?string $group): array
     {
-        if (preg_match("/\A'(?:[^']|'')*'\z/", $default) === 1) {
+        if (preg_match("/\A'(?:[^']++|'')*+'\z/", $default) === 1) {
             return ['default' => str_replace("''", "'", substr($default, 1, -1)), 'defaultIsExpression' => false];
         }
 
-        // The pragma drops the parentheses that SQLite needs around anything but a single value.
-        return ['default' => $grouped ? "({$default})" : $default, 'defaultIsExpression' => true];
+        // SQLite needs parentheses around anything but a single value.
+        return ['default' => $group === null ? $default : "({$group})", 'defaultIsExpression' => true];
     }
 
     /**
@@ -205,10 +216,13 @@ final class SqliteInspector implements Inspector
         $problems = [];
         $definition = SqliteDefinition::parse($table['sql']);
         $collations = [];
+        $types = [];
         $primary = [];
 
         foreach ($this->columns($connection, $table['real']) as $position => $column) {
             $collations[$column['name']] = $definition->columns[$position]['collation'] ?? 'binary';
+
+            $types[$column['name']] = strtolower($column['type']);
 
             if ($column['pk'] !== '0') {
                 $primary[(int) $column['pk']] = $column['name'];
@@ -260,6 +274,12 @@ final class SqliteInspector implements Inspector
             }
         }
 
+        // With an index of its own it is not the rowid, and primary() would make it one.
+        if ($primaryReason === null && ! $table['withoutRowid'] && count($primary) === 1
+            && $types[reset($primary)] === 'integer' && $this->hasKeyIndex($connection, $table)) {
+            $primaryReason = 'is an integer key that is not the rowid, as declared with DESC';
+        }
+
         if ($primaryReason !== null) {
             $problems[] = new Problem('primary', null, $name, $primaryReason);
         } elseif ($primary !== []) {
@@ -273,7 +293,7 @@ final class SqliteInspector implements Inspector
      * @param  SqliteTable  $table
      * @return list<Problem>
      */
-    private function textProblems(Connection $connection, array $table): array
+    private function textProblems(array $table): array
     {
         $name = $table['name'];
         $definition = SqliteDefinition::parse($table['sql']);
@@ -290,11 +310,6 @@ final class SqliteInspector implements Inspector
             $check ??= (string) ($position + 1);
             $count = $seen[$check] = ($seen[$check] ?? 0) + 1;
             $problems[] = new Problem('check', $name, $count > 1 ? "{$check}#{$count}" : $check, 'check constraints other than enums are not supported');
-        }
-
-        // Collations and enums are matched to columns by position.
-        if (count($definition->columns) !== count($this->columns($connection, $table['real'])) && $definition->unknown === []) {
-            $problems[] = new Problem('option', $name, 'definition', 'has a CREATE TABLE statement that cannot be read');
         }
 
         return $problems;
