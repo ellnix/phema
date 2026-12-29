@@ -18,7 +18,7 @@ final class LoadBlueprint extends Blueprint
      * Foreign keys wait until every table exists, except where SQLite requires
      * them in the CREATE TABLE statement itself.
      *
-     * @var array<int, list<array{string, ForeignKeyDefinition}>>
+     * @var list<array{Connection, string, ForeignKeyDefinition}>
      */
     private static array $deferred = [];
 
@@ -34,7 +34,7 @@ final class LoadBlueprint extends Blueprint
         }
 
         array_pop($this->commands);
-        self::$deferred[spl_object_id($this->connection)][] = [$this->table, $foreign];
+        self::$deferred[] = [$this->connection, $this->table, $foreign];
 
         return $foreign;
     }
@@ -47,30 +47,45 @@ final class LoadBlueprint extends Blueprint
 
             parent::build();
         } catch (Throwable $exception) {
-            if ($exception instanceof LoadFailed) {
-                throw $exception;
-            }
-
             throw LoadFailed::forTable($this->table, $this->connection->getDriverName(), $exception);
         }
     }
 
-    public static function buildDeferred(Connection $connection): void
+    public static function buildDeferred(): void
     {
-        $key = spl_object_id($connection);
-
-        foreach (self::$deferred[$key] ?? [] as [$table, $foreign]) {
+        foreach (self::$deferred as [$connection, $table, $foreign]) {
             $blueprint = new self($connection, $table);
             $blueprint->commands = [$foreign];
             $blueprint->build();
         }
 
-        unset(self::$deferred[$key]);
+        self::$deferred = [];
     }
 
-    public static function clearDeferred(Connection $connection): void
+    /**
+     * Suspend an outer load while a nested definition runs.
+     *
+     * @return list<array{Connection, string, ForeignKeyDefinition}>
+     */
+    public static function suspendDeferred(): array
     {
-        unset(self::$deferred[spl_object_id($connection)]);
+        $deferred = self::$deferred;
+        self::$deferred = [];
+
+        return $deferred;
+    }
+
+    /**
+     * @param  list<array{Connection, string, ForeignKeyDefinition}>  $deferred
+     */
+    public static function restoreDeferred(array $deferred): void
+    {
+        self::$deferred = $deferred;
+    }
+
+    public static function clearDeferred(): void
+    {
+        self::$deferred = [];
     }
 
     private function ensureExtensionsExist(): void

@@ -49,7 +49,7 @@ foreach ($plan->run as $engine) {
 
             if (! $transactional) {
                 expect(fn () => app(Loader::class)->load(DB::connection($a->connection), $schema))
-                    ->toThrow(LoadFailed::class, 'phema:setup:fresh');
+                    ->toThrow(LoadFailed::class, 'drops every table');
             }
 
             $blueprintClass = null;
@@ -62,6 +62,50 @@ foreach ($plan->run as $engine) {
                 ->and($blueprintClass)->not->toBe(LoadBlueprint::class);
         } finally {
             TestDatabase::dropAll($databases);
+        }
+    });
+}
+
+foreach (Engines::only('sqlite', 'pgsql')->run as $engine) {
+    test("{$engine}: a purged connection object still rolls back", function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+
+        try {
+            $stale = DB::connection($database->connection);
+            DB::purge($database->connection);
+            $schema = new FakeSchema(function (): void {
+                Schema::create('first', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
+                Schema::create('first', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
+            });
+
+            expect(fn () => app(Loader::class)->load($stale, $schema))->toThrow(LoadFailed::class);
+            expect(Schema::connection($database->connection)->hasTable('first'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
+    test("{$engine}: migration names are logged atomically", function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+
+        try {
+            $schema = new FakeSchema(function (): void {
+                Schema::create('examples', function (Blueprint $table): void {
+                    $table->bigIncrements('id');
+                });
+            }, ['2024_01_01_000000_valid', str_repeat('x', 300)]);
+
+            expect(fn () => app(Loader::class)->load(DB::connection($database->connection), $schema))
+                ->toThrow(LoadFailed::class, 'no partial name log was kept');
+            expect(DB::connection($database->connection)->table('migrations')->count())->toBe(0);
+        } finally {
+            TestDatabase::dropAll([$database]);
         }
     });
 }
