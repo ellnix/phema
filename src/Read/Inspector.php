@@ -66,11 +66,14 @@ interface Inspector
      * against the names from Schema::getForeignKeys(), which keep the engine's
      * case. A key without a name (SQLite) has no facts.
      *
-     * The reader turns Laravel's "no action" into null. MySQL reports that for
-     * an unwritten action, but a MariaDB server reports "restrict", so the
-     * MySQL inspector supplies "onUpdate" and "onDelete" for every key, with
-     * null for an unwritten one. It tells the servers apart with
-     * $connection->isMaria(), since MariaDB can be behind the mysql driver.
+     * The reader turns Laravel's "no action" into null. A MariaDB server
+     * reports an unwritten action as "restrict", and can report "restrict" as
+     * "no action" for a key added while foreign key checks were off. InnoDB
+     * treats the two alike, so there the MySQL inspector supplies "onUpdate"
+     * and "onDelete" for every key, with null for both. On MySQL "restrict"
+     * is what was written and stands. The inspector tells the servers apart
+     * with $connection->isMaria(), since MariaDB can be behind the mysql
+     * driver.
      *
      * @return array<string, array<string, array{
      *     onUpdate?: 'cascade'|'restrict'|'set null'|'set default'|'no action'|null,
