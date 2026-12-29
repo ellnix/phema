@@ -13,3 +13,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Record loaded migrations so later migration runs continue from the correct batch.
 - `phema:dump` writes the database structure to a PHP schema file (SQLite).
 - The schema file is updated after migrations, by default in the local environment.
+- MySQL and MariaDB support for `phema:dump` (#7).
