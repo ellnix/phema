@@ -1,0 +1,28 @@
+<?php
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void
+    {
+        Schema::create('users', function (Blueprint $table) {
+            $table->string('email', 255);
+        });
+
+        Schema::create('settings', function (Blueprint $table) {
+            $table->text('value')->default('App\\Models\\User\'s default')->comment("first line\nsecond line");
+            $table->timestamp('created_at', 0)->default(DB::raw('CURRENT_TIMESTAMP(0)'));
+        });
+    }
+
+    public function migrations(): array
+    {
+        return [
+            '2024_01_01_000000_create_users_table',
+        ];
+    }
+};

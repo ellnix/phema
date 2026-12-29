@@ -46,7 +46,11 @@ final readonly class SchemaPrinter
                 '    {',
             );
 
-            foreach ($translation->tables as $table) {
+            foreach ($translation->tables as $index => $table) {
+                if ($index > 0) {
+                    $lines[] = '';
+                }
+
                 $lines[] = '        Schema::create('.$this->literal->export($table->name).', function (Blueprint $table) {';
 
                 foreach ($table->lines as $chain) {

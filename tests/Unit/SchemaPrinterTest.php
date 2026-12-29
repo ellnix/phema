@@ -49,6 +49,19 @@ function printerCases(): array
                 [new Call('timestamp', ['created_at', 0]), new Call('default', [new Raw('CURRENT_TIMESTAMP(0)')])],
             ]),
         ], [], [], [], 0)],
+        'multiple' => ['multiple', new Translation([
+            new TableCalls('users', [
+                [new Call('string', ['email', 255])],
+            ]),
+            new TableCalls('settings', [
+                [
+                    new Call('text', ['value']),
+                    new Call('default', ["App\\Models\\User's default"]),
+                    new Call('comment', ["first line\nsecond line"]),
+                ],
+                [new Call('timestamp', ['created_at', 0]), new Call('default', [new Raw('CURRENT_TIMESTAMP(0)')])],
+            ]),
+        ], ['2024_01_01_000000_create_users_table'], [], [], 0)],
         'long' => ['long', new Translation([
             new TableCalls('a_table_with_a_name_that_makes_the_create_line_deliberately_long_for_formatting', [
                 [
