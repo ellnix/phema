@@ -123,7 +123,11 @@ final readonly class SchemaFile
             throw new RuntimeException("Phema schema file [{$path}] is missing or is not a file.");
         }
 
-        $schema = (static fn (): mixed => require $path)();
+        try {
+            $schema = (static fn (): mixed => require $path)();
+        } catch (ParseError $error) {
+            throw new RuntimeException("Phema schema file [{$path}] is not valid PHP: {$error->getMessage()} on line {$error->getLine()}.", 0, $error);
+        }
 
         if (! $schema instanceof PhemaSchema) {
             throw new UnexpectedValueException('Phema schema file ['.$path.'] must return an instance of ['.PhemaSchema::class.'].');
@@ -132,7 +136,7 @@ final readonly class SchemaFile
         return $schema;
     }
 
-    private function path(): string
+    public function path(): string
     {
         $path = $this->config->get('phema.schema_file', 'database/schema.php');
 

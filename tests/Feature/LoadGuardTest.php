@@ -26,11 +26,12 @@ foreach ($plan->run as $engine) {
             DB::connection($database->connection)->table('owners')->insert(['value' => 'keep']);
 
             $exit = Artisan::call('phema:load', ['--database' => $database->connection]);
+            $output = Artisan::output();
 
             expect($exit)->toBe(1)
-                ->and(Artisan::output())->toContain('Phema will not load into a database')
+                ->and($output)->toContain('Phema will not load into a database')
                 ->toContain('--force')
-                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse()
+                ->and(str_contains($output, '#0'))->toBeFalse()
                 ->and(DB::connection($database->connection)->table('owners')->value('value'))->toBe('keep')
                 ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeFalse()
                 ->and(Schema::connection($database->connection)->hasTable('migrations'))->toBeFalse();
@@ -56,13 +57,14 @@ foreach ($plan->run as $engine) {
                 '--database' => $database->connection,
                 '--force' => true,
             ]);
+            $output = Artisan::output();
 
             $rows = DB::connection($database->connection)->table('migrations')
                 ->orderBy('batch')->orderBy('migration')->get(['migration', 'batch'])
                 ->map(fn (object $row): array => (array) $row)->all();
 
             expect($exit)->toBe(0)
-                ->and(Artisan::output())->toContain('load_schema.php')
+                ->and($output)->toContain('load_schema.php')
                 ->toContain('2 tables created and 1 migration recorded')
                 ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue()
                 ->and(Schema::connection($database->connection)->getForeignKeys('load_children'))->toHaveCount(1)
@@ -93,9 +95,10 @@ foreach ($plan->run as $engine) {
             }
 
             $exit = Artisan::call('phema:load', ['--database' => $target->connection]);
+            $output = Artisan::output();
 
             expect($exit)->toBe(0)
-                ->and(Artisan::output())->toContain('load_schema.php')
+                ->and($output)->toContain('load_schema.php')
                 ->toContain('2 tables created and 2 migrations recorded')
                 ->and(Schema::connection($target->connection)->hasTable('load_parents'))->toBeTrue()
                 ->and(Schema::connection($target->connection)->hasTable('neighbour_table'))->toBeFalse();
@@ -145,9 +148,12 @@ foreach (Engines::only('pgsql')->run as $engine) {
             config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
             DB::connection($database->connection)->statement('set session search_path to phema_missing_schema');
 
-            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(1)
-                ->and(Artisan::output())->toContain('current_schema() is null')
-                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse();
+            $exit = Artisan::call('phema:load', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('current_schema() is null')
+                ->and(str_contains($output, '#0'))->toBeFalse();
             expect(Schema::connection($database->connection)->hasTable('load_parents'))->toBeFalse();
         } finally {
             TestDatabase::dropAll([$database]);
@@ -168,11 +174,14 @@ foreach (Engines::only('sqlite')->run as $engine) {
             DB::connection($database->connection)->statement('create table other_owners (id integer primary key)');
             DB::connection($database->connection)->insert('insert into other_owners (id) values (1)');
 
-            expect(Artisan::call('phema:load', [
+            $exit = Artisan::call('phema:load', [
                 '--database' => $database->connection,
                 '--force' => true,
-            ]))->toBe(0);
-            expect(Artisan::output())->toContain('Left 1 table without the [tenant_] prefix untouched.')
+            ]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(0);
+            expect($output)->toContain('Left 1 table without the [tenant_] prefix untouched.')
                 ->and(DB::connection($database->connection)->scalar('select count(*) from other_owners'))->toBe(1)
                 ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeTrue();
         } finally {
@@ -188,9 +197,12 @@ foreach (Engines::only('sqlite')->run as $engine) {
         try {
             config(['phema.schema_file' => __DIR__.'/../Fixtures/does_not_exist.php']);
 
-            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(1)
-                ->and(Artisan::output())->toContain('is missing or is not a file')
-                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse();
+            $exit = Artisan::call('phema:load', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('is missing or is not a file')
+                ->and(str_contains($output, '#0'))->toBeFalse();
         } finally {
             TestDatabase::dropAll([$database]);
         }
@@ -209,9 +221,12 @@ foreach (Engines::only('sqlite')->run as $engine) {
             $files->put($path, '<?php return new stdClass;');
             config(['phema.schema_file' => $path]);
 
-            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(1)
-                ->and(Artisan::output())->toContain('must return an instance of')
-                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse();
+            $exit = Artisan::call('phema:load', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('must return an instance of')
+                ->and(str_contains($output, '#0'))->toBeFalse();
         } finally {
             $files->delete($path);
             TestDatabase::dropAll([$database]);
@@ -227,12 +242,15 @@ foreach (Engines::only('sqlite')->run as $engine) {
                 $table->bigIncrements('id');
             });
 
-            expect(Artisan::call('phema:load', [
+            $exit = Artisan::call('phema:load', [
                 '--database' => $database->connection,
                 '--force' => true,
-            ]))->toBe(1)
-                ->and(Artisan::output())->toContain('Phema could not load table [load_parents]')
-                ->and(str_contains(Artisan::output(), '#0'))->toBeFalse();
+            ]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('Phema could not load table [load_parents]')
+                ->and(str_contains($output, '#0'))->toBeFalse();
         } finally {
             TestDatabase::dropAll([$database]);
         }
@@ -250,10 +268,86 @@ foreach (Engines::only('sqlite')->run as $engine) {
                 });
             }
 
-            expect(Artisan::call('phema:load', ['--database' => $database->connection]))->toBe(1)
-                ->and(Artisan::output())->toContain('4 tables')
+            $exit = Artisan::call('phema:load', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('4 tables')
                 ->toContain('...')
-                ->and(str_contains(Artisan::output(), 'table_04'))->toBeFalse();
+                ->and(str_contains($output, 'table_04'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('without --database it loads into the current default connection', function () use ($engine) {
+        $databases = [];
+
+        try {
+            $first = $databases[] = TestDatabase::fresh($engine, 'a');
+            $second = $databases[] = TestDatabase::fresh($engine, 'b');
+            config(['phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php']);
+
+            // Laravel 12's migrator keeps the default it saw here.
+            DB::setDefaultConnection($first->connection);
+            app(Migrator::class)->usingConnection($second->connection, fn (): bool => true);
+            DB::setDefaultConnection($second->connection);
+
+            expect(Artisan::call('phema:load'))->toBe(0)
+                ->and(Schema::connection($second->connection)->hasTable('load_parents'))->toBeTrue()
+                ->and(Schema::connection($first->connection)->hasTable('load_parents'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll($databases);
+        }
+    });
+
+    test('a schema file with a syntax error is a plain command error', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+        $path = tempnam(sys_get_temp_dir(), 'phema_conflict_');
+
+        if ($path === false) {
+            throw new RuntimeException('Could not create the invalid schema fixture.');
+        }
+
+        try {
+            file_put_contents($path, "<?php\n<<<<<<< HEAD\nreturn 1;\n");
+            config(['phema.schema_file' => $path]);
+
+            $exit = Artisan::call('phema:load', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('is not valid PHP')
+                ->toContain('on line 2')
+                ->and(str_contains($output, '#0'))->toBeFalse();
+        } finally {
+            unlink($path);
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('a migrations table in another schema does not change the number of created tables', function () use ($engine) {
+        $database = TestDatabase::fresh($engine);
+
+        try {
+            config([
+                'phema.schema_file' => __DIR__.'/../Fixtures/load_schema.php',
+                'database.migrations' => ['table' => 'app.migs', 'update_date_on_publish' => true],
+            ]);
+            app()->forgetInstance('migration.repository');
+            app()->forgetInstance('migrator');
+            DB::connection($database->connection)->statement('create schema app');
+
+            $exit = Artisan::call('phema:load', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($output)->toContain('2 tables created and 2 migrations recorded')
+                ->and($exit)->toBe(0)
+                ->and(DB::connection($database->connection)->table('app.migs')->count())->toBe(2);
         } finally {
             TestDatabase::dropAll([$database]);
         }

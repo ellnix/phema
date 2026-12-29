@@ -6,6 +6,7 @@ namespace Phema\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Database\Connection;
+use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Migrations\Migrator;
 use Phema\Dump\SchemaFile;
 use Phema\Load\DatabaseNotEmpty;
@@ -31,50 +32,61 @@ final class LoadCommand extends Command
         parent::__construct();
     }
 
-    public function handle(): int
+    public function handle(ConnectionResolverInterface $connections): int
     {
         try {
             $schema = $this->schemaFile->load();
-            $database = $this->option('database');
-            $connection = $this->migrator->resolveConnection(is_string($database) ? $database : '');
+        } catch (RuntimeException $error) {
+            return $this->fails($error);
+        }
+
+        // The migrator would fall back to the connection it used last, which need not be the default any more.
+        $database = $this->option('database');
+        $connection = $this->migrator->resolveConnection(
+            is_string($database) && $database !== '' ? $database : $connections->getDefaultConnection(),
+        );
+
+        try {
             $beforeTables = $this->guard($connection, $this->option('force') === true);
-
-            [$repositoryExists, $beforeRan] = $this->migrator->usingConnection(
-                $connection->getNameWithReadWriteType(),
-                function (): array {
-                    $repository = $this->migrator->getRepository();
-                    $exists = $repository->repositoryExists();
-
-                    return [$exists, $exists ? $repository->getRan() : []];
-                },
-            );
+            $beforeRan = $this->ran($connection);
 
             $this->loader->load($connection, $schema);
-
-            $created = count(array_diff($this->tableNames($connection), $beforeTables)) - ($repositoryExists ? 0 : 1);
-            $afterRan = $this->migrator->usingConnection(
-                $connection->getNameWithReadWriteType(),
-                fn (): array => $this->migrator->getRepository()->getRan(),
-            );
-            $recorded = count(array_diff($afterRan, $beforeRan));
-            $path = config('phema.schema_file', 'database/schema.php');
-            $path = is_string($path) ? $path : 'database/schema.php';
-
-            $this->components->info(sprintf(
-                'Loaded [%s]: %d %s created and %d %s recorded.',
-                $path,
-                $created,
-                $created === 1 ? 'table' : 'tables',
-                $recorded,
-                $recorded === 1 ? 'migration' : 'migrations',
-            ));
-
-            return self::SUCCESS;
-        } catch (RuntimeException $error) {
-            $this->components->error($error->getMessage());
-
-            return self::FAILURE;
+        } catch (DatabaseNotEmpty|LoadFailed $error) {
+            return $this->fails($error);
         }
+
+        $created = count(array_diff($this->loadedTables($connection), $beforeTables));
+        $recorded = count(array_diff($this->ran($connection), $beforeRan));
+
+        $this->components->info(sprintf(
+            'Loaded [%s]: %d %s created and %d %s recorded.',
+            $this->schemaFile->path(),
+            $created,
+            $created === 1 ? 'table' : 'tables',
+            $recorded,
+            $recorded === 1 ? 'migration' : 'migrations',
+        ));
+
+        return self::SUCCESS;
+    }
+
+    private function fails(RuntimeException $error): int
+    {
+        $this->components->error($error->getMessage());
+
+        return self::FAILURE;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function ran(Connection $connection): array
+    {
+        return $this->migrator->usingConnection($connection->getNameWithReadWriteType(), function (): array {
+            $repository = $this->migrator->getRepository();
+
+            return $repository->repositoryExists() ? array_values($repository->getRan()) : [];
+        });
     }
 
     /**
@@ -108,11 +120,22 @@ final class LoadCommand extends Command
     }
 
     /**
+     * The migrations table is not part of the file, so it does not count.
+     *
      * @return list<string>
      */
-    private function tableNames(Connection $connection): array
+    private function loadedTables(Connection $connection): array
     {
-        return array_column($this->tables($connection), 'schema_qualified_name');
+        $configured = config('database.migrations');
+        $configured = is_array($configured) ? ($configured['table'] ?? null) : $configured;
+        $parts = explode('.', is_string($configured) ? $configured : 'migrations');
+        $name = $connection->getTablePrefix().array_pop($parts);
+        $schema = array_pop($parts);
+
+        return array_column(array_filter(
+            $this->tables($connection),
+            static fn (array $table): bool => $table['name'] !== $name || ($schema !== null && $table['schema'] !== $schema),
+        ), 'schema_qualified_name');
     }
 
     /**
