@@ -77,7 +77,7 @@ function createMigrationsTable(Connection $connection, string $name = 'migration
     });
     $connection->table($name)->insert([
         ['migration' => '2024_01_02_000000_second', 'batch' => 1],
-        ['migration' => '2024_01_03_000000_later', 'batch' => 2],
+        ['migration' => '2023_01_01_000000_later', 'batch' => 2],
         ['migration' => '2024_01_01_000000_first', 'batch' => 1],
     ]);
 }
@@ -107,7 +107,7 @@ foreach ($plan->run as $engine) {
             [$key] = $posts->foreignKeys;
 
             expect(tableNames($database))->toBe(['posts', 'users'])
-                ->and($database->migrations)->toBe(['2024_01_01_000000_first', '2024_01_02_000000_second', '2024_01_03_000000_later'])
+                ->and($database->migrations)->toBe(['2024_01_01_000000_first', '2024_01_02_000000_second', '2023_01_01_000000_later'])
                 ->and($database->problems)->toBe([])
                 ->and($database->unprefixedTables)->toBe(0)
                 ->and($posts->indexes)->toBe([$index])

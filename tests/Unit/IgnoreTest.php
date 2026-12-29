@@ -175,7 +175,7 @@ it('accepts another unique index over the same columns, in any order', function 
     );
     $posts = Make::table('posts',
         columns: [Make::column('a', 'integer'), Make::column('b', 'integer')],
-        foreignKeys: [Make::foreignKey('f', ['a', 'b'], 'users', ['a', 'b'])],
+        foreignKeys: [Make::foreignKey('f', ['a', 'b'], 'users', ['b', 'a'])],
     );
 
     expect(ignoring(['index:users.users_pkey'], [$users, $posts], 'pgsql')->problems)->toBe([]);
