@@ -311,12 +311,12 @@ it('reports the copies of a key that PostgreSQL keeps for each partition of its 
         create table t (event_id int constraint f references events);
         SQL));
     $keys = array_map(fn (Problem $problem): string => $problem->key(), (new PostgresInspector)->problems($connection));
-    $reported = array_column($connection->getSchemaBuilder()->getForeignKeys('t'), 'name');
+    $names = array_column($connection->getSchemaBuilder()->getForeignKeys('t'), 'name');
+    $reported = array_map(fn (string $name): string => "foreign:t.{$name}", array_values(array_filter($names, is_string(...))));
 
     // Laravel lists the copy next to the key itself; only the copy is a problem.
     expect($reported)->toHaveCount(2)
-        ->and($keys)->toContain('foreign:t.'.array_values(array_diff($reported, ['f']))[0])
-        ->not->toContain('foreign:t.f');
+        ->and(array_values(array_intersect($keys, $reported)))->toBe(array_values(array_diff($reported, ['foreign:t.f'])));
 });
 
 it('says why, once for each key', function () {
