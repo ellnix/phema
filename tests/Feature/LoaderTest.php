@@ -41,7 +41,7 @@ foreach ($plan->run as $engine) {
             expect($builder->getForeignKeys('alpha'))->toHaveCount(1)
                 ->and($builder->getForeignKeys('beta'))->toHaveCount(2)
                 ->and(array_column($builder->getForeignKeys('beta'), 'foreign_table'))->toContain('alpha', 'beta')
-                ->and($builder->getForeignKeys('alpha')[0]['foreign_table'])->toBe('beta');
+                ->and(data_get($builder->getForeignKeys('alpha')[0] ?? null, 'foreign_table'))->toBe('beta');
 
             DB::connection($database->connection)->table('alpha')->insert(['id' => 1]);
             DB::connection($database->connection)->table('beta')->insert(['id' => 1, 'alpha_id' => 1, 'parent_id' => 1]);
@@ -76,7 +76,7 @@ foreach ($plan->run as $engine) {
 
             expect($builder->hasTable('users'))->toBeTrue()
                 ->and($builder->hasTable('posts'))->toBeTrue()
-                ->and($builder->getForeignKeys('posts')[0]['foreign_table'])->toBe('tenant_users');
+                ->and(data_get($builder->getForeignKeys('posts')[0] ?? null, 'foreign_table'))->toBe('tenant_users');
         } finally {
             TestDatabase::dropAll([$database]);
         }
@@ -107,7 +107,7 @@ test('a custom migrations table records one batch per name', function () {
                 '2024_01_01_000001_second' => 2,
                 '2024_01_01_000002_third' => 3,
             ])->and($repository->getMigrations(1))->toHaveCount(1)
-                ->and($repository->getMigrations(1)[0]->migration)->toBe('2024_01_01_000002_third');
+                ->and(data_get($repository->getMigrations(1)[0] ?? null, 'migration'))->toBe('2024_01_01_000002_third');
         });
 
         expect(Schema::connection($database->connection)->hasTable('schema_migrations'))->toBeTrue()
@@ -195,7 +195,8 @@ test('PostgreSQL creates extensions required by columns', function () {
             ->and($statements)->toContain('create extension if not exists "vector"')
             ->and($connection->scalar("select count(*) from pg_extension where extname in ('postgis', 'vector')"))
             ->toBe(2)
-            ->and(Schema::connection($database->connection)->getColumn('places', 'embedding')['type_name'])->toBe('vector');
+            ->and(data_get(collect(Schema::connection($database->connection)->getColumns('places'))->firstWhere('name', 'embedding'), 'type_name'))
+            ->toBe('vector');
     } finally {
         TestDatabase::dropAll([$database]);
     }

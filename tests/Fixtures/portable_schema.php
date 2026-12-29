@@ -28,6 +28,7 @@ return new class extends PhemaSchema
             $table->unsignedMediumInteger('unsigned_medium')->default(3);
             $table->unsignedInteger('unsigned_number')->default(4);
             $table->unsignedBigInteger('unsigned_big')->default(5);
+            $table->float('single_ratio', 24)->default(1.25);
             $table->double('ratio')->default(1.5);
             $table->decimal('amount', 8, 2)->default('12.34');
             $table->boolean('active')->default(false);
@@ -40,6 +41,7 @@ return new class extends PhemaSchema
             $table->timestampTz('zoned_at', 0)->default('2024-01-02 03:04:05');
             $table->year('release_year')->default(2024);
             $table->binary('payload')->nullable();
+            $table->binary('fixed_payload', 8, true)->nullable();
             $table->uuid('token')->default('00000000-0000-0000-0000-000000000000');
             $table->ulid('public_id')->default('01ARZ3NDEKTSV4RRFFQ69G5FAV');
             $table->ipAddress('ip_address')->default('127.0.0.1');

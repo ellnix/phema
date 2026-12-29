@@ -31,9 +31,9 @@ foreach ($plan->run as $engine) {
             expect($names)->toBe([
                 'id', 'char_code', 'name', 'biography', 'tiny_summary', 'medium_summary', 'long_summary',
                 'tiny_number', 'small_number', 'medium_number', 'number', 'big_number', 'unsigned_tiny',
-                'unsigned_small', 'unsigned_medium', 'unsigned_number', 'unsigned_big', 'ratio', 'amount',
+                'unsigned_small', 'unsigned_medium', 'unsigned_number', 'unsigned_big', 'single_ratio', 'ratio', 'amount',
                 'active', 'birth_date', 'local_date_time', 'zoned_date_time', 'local_time', 'zoned_time',
-                'created_at', 'zoned_at', 'release_year', 'payload', 'token', 'public_id', 'ip_address',
+                'created_at', 'zoned_at', 'release_year', 'payload', 'fixed_payload', 'token', 'public_id', 'ip_address',
                 'mac_address', 'settings', 'settings_b', 'status', 'commented',
             ]);
 
@@ -41,29 +41,37 @@ foreach ($plan->run as $engine) {
                 'mysql', 'mariadb' => [
                     'bigint', 'char', 'varchar', 'text', 'tinytext', 'mediumtext', 'longtext',
                     'tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'tinyint', 'smallint',
-                    'mediumint', 'int', 'bigint', 'double', 'decimal', 'tinyint', 'date', 'datetime',
-                    'datetime', 'time', 'time', 'timestamp', 'timestamp', 'year', 'blob',
-                    $engine === 'mariadb' ? 'uuid' : 'char', 'char', 'varchar', 'varchar', 'json',
-                    'json', 'enum', 'varchar',
+                    'mediumint', 'int', 'bigint', 'float', 'double', 'decimal', 'tinyint', 'date', 'datetime',
+                    'datetime', 'time', 'time', 'timestamp', 'timestamp', 'year', 'blob', 'binary',
+                    $engine === 'mariadb' ? 'uuid' : 'char', 'char', 'varchar', 'varchar',
+                    $engine === 'mysql' ? 'json' : 'longtext', $engine === 'mysql' ? 'json' : 'longtext', 'enum', 'varchar',
                 ],
                 'pgsql' => [
                     'int8', 'bpchar', 'varchar', 'text', 'varchar', 'text', 'text', 'int2', 'int2',
-                    'int4', 'int4', 'int8', 'int2', 'int2', 'int4', 'int4', 'int8', 'float8',
+                    'int4', 'int4', 'int8', 'int2', 'int2', 'int4', 'int4', 'int8', 'float4', 'float8',
                     'numeric', 'bool', 'date', 'timestamp', 'timestamptz', 'time', 'timetz',
-                    'timestamp', 'timestamptz', 'int4', 'bytea', 'uuid', 'bpchar', 'inet',
+                    'timestamp', 'timestamptz', 'int4', 'bytea', 'bytea', 'uuid', 'bpchar', 'inet',
                     'macaddr', 'json', 'jsonb', 'varchar', 'varchar',
                 ],
                 'sqlite' => [
                     'integer', 'varchar', 'varchar', 'text', 'text', 'text', 'text', 'integer',
                     'integer', 'integer', 'integer', 'integer', 'integer', 'integer', 'integer',
-                    'integer', 'integer', 'double', 'numeric', 'tinyint', 'date', 'datetime',
-                    'datetime', 'time', 'time', 'datetime', 'datetime', 'integer', 'blob', 'varchar',
+                    'integer', 'integer', 'float', 'double', 'numeric', 'tinyint', 'date', 'datetime',
+                    'datetime', 'time', 'time', 'datetime', 'datetime', 'integer', 'blob', 'blob', 'varchar',
                     'varchar', 'varchar', 'varchar', 'text', 'text', 'varchar', 'varchar',
                 ],
                 default => throw new RuntimeException("Unexpected engine [{$engine}]."),
             };
 
-            expect(array_column($columns, 'type_name'))->toBe($types);
+            $connection = DB::connection($database->connection);
+            $actualTypes = in_array($engine, ['mysql', 'mariadb'], true)
+                ? array_column($connection->select(
+                    'select data_type as type_name from information_schema.columns where table_schema = database() '
+                    .'and table_name = \'portable_parents\' order by ordinal_position'
+                ), 'type_name')
+                : array_column($columns, 'type_name');
+
+            expect($actualTypes)->toBe($types);
 
             $indexes = collect($builder->getIndexes('portable_parents'));
             $primary = $indexes->firstWhere('primary', true);
@@ -90,12 +98,11 @@ foreach ($plan->run as $engine) {
 
             $foreign = $builder->getForeignKeys('portable_children');
             expect($foreign)->toHaveCount(1)
-                ->and($foreign[0]['columns'])->toBe(['parent_id'])
-                ->and($foreign[0]['foreign_table'])->toBe('portable_parents')
-                ->and($foreign[0]['foreign_columns'])->toBe(['id'])
-                ->and($foreign[0]['on_delete'])->toBe('cascade');
+                ->and(data_get($foreign[0] ?? null, 'columns'))->toBe(['parent_id'])
+                ->and(data_get($foreign[0] ?? null, 'foreign_table'))->toBe('portable_parents')
+                ->and(data_get($foreign[0] ?? null, 'foreign_columns'))->toBe(['id'])
+                ->and(data_get($foreign[0] ?? null, 'on_delete'))->toBe('cascade');
 
-            $connection = DB::connection($database->connection);
             $connection->table('portable_parents')->insert(['id' => 1]);
             $row = (array) $connection->table('portable_parents')->where('id', 1)->first();
 
@@ -111,6 +118,7 @@ foreach ($plan->run as $engine) {
                 ->and($row['unsigned_medium'])->toEqual(3)
                 ->and($row['unsigned_number'])->toEqual(4)
                 ->and($row['unsigned_big'])->toEqual(5)
+                ->and($row['single_ratio'])->toEqual(1.25)
                 ->and($row['ratio'])->toEqual(1.5)
                 ->and($row['amount'])->toEqual(12.34)
                 ->and($row['active'])->toEqual(false)
