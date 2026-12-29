@@ -60,7 +60,7 @@ final class LoadCommand extends Command
 
         $this->components->info(sprintf(
             'Loaded [%s]: %d %s created and %d %s recorded.',
-            $this->schemaFile->path(),
+            $this->schemaFile->displayPath(),
             $created,
             $created === 1 ? 'table' : 'tables',
             $recorded,

@@ -33,7 +33,10 @@ final readonly class TestDatabase
         public string $connection,
     ) {}
 
-    public static function fresh(string $engine, string $which = 'a'): self
+    /**
+     * @param  array<string, mixed>  $settings  Replace those of the engine's connection, such as "prefix".
+     */
+    public static function fresh(string $engine, string $which = 'a', array $settings = []): self
     {
         if (! in_array($engine, EngineSelection::SUPPORTED, true)) {
             throw new InvalidArgumentException("Unknown engine [{$engine}].");
@@ -48,7 +51,7 @@ final readonly class TestDatabase
 
         try {
             config([
-                "database.connections.{$connection}" => Engines::connectionConfig($engine, $database),
+                "database.connections.{$connection}" => array_replace(Engines::connectionConfig($engine, $database), $settings),
             ]);
             DB::purge($connection);
         } catch (Throwable $exception) {

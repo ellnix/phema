@@ -7,6 +7,7 @@ namespace Phema\Dump;
 use Illuminate\Contracts\Config\Repository as Config;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Support\Str;
 use ParseError;
 use Phema\PhemaSchema;
 use RuntimeException;
@@ -134,6 +135,14 @@ final readonly class SchemaFile
         }
 
         return $schema;
+    }
+
+    /**
+     * The path as a message shows it: from the application's base, if inside.
+     */
+    public function displayPath(): string
+    {
+        return Str::after($this->path(), $this->app->basePath().DIRECTORY_SEPARATOR);
     }
 
     public function path(): string
