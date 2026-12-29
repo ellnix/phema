@@ -1,0 +1,22 @@
+<?php
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void
+    {
+        Schema::create('a_table_with_a_name_that_makes_the_create_line_deliberately_long_for_formatting', function (Blueprint $table) {
+            $table->string('long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_', 255)->default('long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_')->comment('long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_long_');
+        });
+    }
+
+    public function migrations(): array
+    {
+        return [
+            '2024_01_01_000000_create_a_table_with_a_migration_name_that_is_deliberately_long_for_formatting',
+        ];
+    }
+};

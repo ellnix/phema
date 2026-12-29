@@ -1,0 +1,23 @@
+<?php
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void
+    {
+        Schema::create('settings', function (Blueprint $table) {
+            $table->string('key', 255);
+            $table->text('value')->nullable()->default(DB::raw('JSON_OBJECT(\'timezone\', \'UTC\')'));
+            $table->timestamp('created_at', 0)->default(DB::raw('CURRENT_TIMESTAMP(0)'));
+        });
+    }
+
+    public function migrations(): array
+    {
+        return [];
+    }
+};
