@@ -1,0 +1,21 @@
+create table defaults (
+    literal_uuid varchar(50) default 'uuid()',
+    expression_uuid varchar(50) default uuid(),
+    literal_null varchar(10) default 'NULL',
+    empty_string varchar(10) default '',
+    awkward varchar(60) default 'it''s "a" \\ `b`\nnext' comment 'it''s "a" \\ `b`\nnext é',
+    emoji varchar(10) default '😀?',
+    negative int default -5,
+    huge bigint unsigned default 18446744073709551615,
+    created datetime default current_timestamp,
+    precise datetime(2) not null default current_timestamp(2) on update current_timestamp(2),
+    updated timestamp(6) not null default current_timestamp(6) on update current_timestamp(6),
+    plain_updated timestamp null default now() on update now(),
+    evaluated datetime default now(),
+    created_at timestamp null comment 'when made',
+    updated_at timestamp null comment 'when changed',
+    total int default (1 + 1),
+    later datetime default ('2020-01-01' + interval 1 day),
+    today date default (curdate()),
+    joined varchar(30) default (concat('é\'\\', 'b'))
+) comment 'it''s a \\ table';
