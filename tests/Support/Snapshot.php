@@ -58,14 +58,22 @@ final class Snapshot
     private static function sqlite(Connection $connection, bool $source): array
     {
         $snapshot = [];
+        $prefix = $connection->getTablePrefix();
 
         foreach (self::rows($connection, "select type, name, sql from sqlite_master where type in ('view', 'trigger') order by name") as $object) {
             $snapshot["{$object['type']} {$object['name']}"] = $object['sql'];
         }
 
         // The loader records migrations in a table of its own, which is not part of the structure.
-        foreach (self::rows($connection, "select name, type, wr, strict from pragma_table_list where schema = 'main' and name not like 'sqlite\_%' escape '\' and name <> 'migrations' order by name") as $table) {
+        foreach (self::rows($connection, "select name, type, wr, strict from pragma_table_list where schema = 'main' and name not like 'sqlite\_%' escape '\' order by name") as $table) {
             $name = $table['name'];
+
+            if ($name === $prefix.'migrations') {
+                continue;
+            }
+
+            // Laravel puts the prefix into index names only when told to.
+            $indexable = $connection->getConfig('prefix_indexes') ? $name : substr($name, strlen($prefix));
             $columns = self::rows($connection, 'select name, type, "notnull", dflt_value, pk, hidden from pragma_table_xinfo(?) order by cid', $name);
             $sql = $connection->scalar('select sql from sqlite_master where name = ?', [$name]);
             $words = self::words(is_string($sql) ? $sql : '');
@@ -87,7 +95,7 @@ final class Snapshot
                 $indexName = match (true) {
                     $index['origin'] === 'pk' => 'primary',
                     // 2.3: an inline UNIQUE gets the name Laravel would give it.
-                    $source && $index['origin'] === 'u' => str_replace(['-', '.'], '_', strtolower($name.'_'.implode('_', array_column($parts, 'name')).'_unique')),
+                    $source && $index['origin'] === 'u' => str_replace(['-', '.'], '_', strtolower($indexable.'_'.implode('_', array_column($parts, 'name')).'_unique')),
                     default => $index['name'],
                 };
                 $origin = $source && $index['origin'] === 'u' ? 'c' : $index['origin'];

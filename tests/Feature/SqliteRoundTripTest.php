@@ -67,3 +67,16 @@ it('takes a very long default', function () {
     expect($result['files'][0])->toContain($long)
         ->and($result['snapshots'][1])->toBe($result['snapshots'][0]);
 });
+
+it('round-trips under a table prefix', function (bool $prefixIndexes) {
+    $result = RoundTrip::of(
+        'sqlite',
+        'create table app_users (id integer primary key autoincrement not null, email varchar not null unique);'
+        .'create table app_posts (user_id integer not null references app_users (id))',
+        ['prefix' => 'app_', 'prefix_indexes' => $prefixIndexes],
+    );
+
+    expect($result['files'][0])->toContain("Schema::create('users'")
+        ->and($result['snapshots'][1])->toBe($result['snapshots'][0])
+        ->and($result['files'][1])->toBe($result['files'][0]);
+})->with([true, false]);

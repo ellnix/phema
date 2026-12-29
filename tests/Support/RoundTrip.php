@@ -22,16 +22,17 @@ final class RoundTrip
      * and dumps B.
      *
      * @param  string|Closure(string): void  $setUp  DDL, or a callback given A's connection name.
-     *                                               The first snapshot is what section 2.3 makes of A, the second is B as it is.
+     * @param  array<string, mixed>  $settings  Connection settings of both databases, such as "prefix".
+     *                                          The first snapshot is what section 2.3 makes of A, the second is B as it is.
      * @return array{snapshots: array{array<array-key, mixed>, array<array-key, mixed>}, files: array{string, string}}
      */
-    public static function of(string $engine, string|Closure $setUp): array
+    public static function of(string $engine, string|Closure $setUp, array $settings = []): array
     {
-        return self::withDatabases($engine, function (TestDatabase $a, TestDatabase $b, string $path) use ($setUp): array {
+        return self::withDatabases($engine, $settings, function (TestDatabase $a, TestDatabase $b, string $path) use ($setUp): array {
             if ($setUp instanceof Closure) {
                 $setUp($a->connection);
             } else {
-                DB::connection($a->connection)->getPdo()->exec($setUp);
+                Ddl::run(DB::connection($a->connection), $setUp);
             }
 
             $first = self::dump($a, $path);
@@ -48,12 +49,13 @@ final class RoundTrip
     /**
      * The keys of the problems that stop the dump of this DDL, sorted.
      *
+     * @param  array<string, mixed>  $settings  As for of().
      * @return list<string>
      */
-    public static function problems(string $engine, string $ddl): array
+    public static function problems(string $engine, string $ddl, array $settings = []): array
     {
-        return self::withDatabases($engine, function (TestDatabase $a, TestDatabase $b, string $path) use ($ddl): array {
-            DB::connection($a->connection)->getPdo()->exec($ddl);
+        return self::withDatabases($engine, $settings, function (TestDatabase $a, TestDatabase $b, string $path) use ($ddl): array {
+            Ddl::run(DB::connection($a->connection), $ddl);
             $exit = Artisan::call('phema:dump', ['--database' => $a->connection]);
             $output = Artisan::output();
 
@@ -83,17 +85,18 @@ final class RoundTrip
     /**
      * @template T
      *
+     * @param  array<string, mixed>  $settings
      * @param  callable(TestDatabase, TestDatabase, string): T  $test
      * @return T
      */
-    private static function withDatabases(string $engine, callable $test): mixed
+    private static function withDatabases(string $engine, array $settings, callable $test): mixed
     {
         $databases = [];
         $path = sys_get_temp_dir().'/'.Engines::databaseName('a').'.schema.php';
 
         try {
-            $a = $databases[] = TestDatabase::fresh($engine, 'a');
-            $b = $databases[] = TestDatabase::fresh($engine, 'b');
+            $a = $databases[] = TestDatabase::fresh($engine, 'a', $settings);
+            $b = $databases[] = TestDatabase::fresh($engine, 'b', $settings);
             config(['phema.schema_file' => $path, 'phema.dumps_enabled' => true]);
 
             if (is_file($path)) {
