@@ -1,0 +1,59 @@
+name: phema
+
+services:
+  mysql:
+    image: ${PHEMA_MYSQL_IMAGE:-mysql:8.4}
+    environment:
+      MYSQL_ROOT_PASSWORD: phema
+      MYSQL_ROOT_HOST: "%"
+      MYSQL_DATABASE: phema
+    ports:
+      - "127.0.0.1:${PHEMA_MYSQL_PORT:-13306}:3306"
+    tmpfs:
+      - /var/lib/mysql
+    mem_limit: 700m
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping --protocol=tcp -h127.0.0.1 -uroot -pphema --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  mariadb:
+    image: ${PHEMA_MARIADB_IMAGE:-mariadb:11.8}
+    environment:
+      MARIADB_ROOT_PASSWORD: phema
+      MARIADB_DATABASE: phema
+    ports:
+      - "127.0.0.1:${PHEMA_MARIADB_PORT:-13307}:3306"
+    tmpfs:
+      - /var/lib/mysql
+    mem_limit: 400m
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb-admin ping --protocol=tcp -h127.0.0.1 -uroot -pphema --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  postgres:
+    build:
+      context: ./docker/postgres
+      args:
+        POSTGRES_IMAGE: ${PHEMA_POSTGRES_IMAGE:-postgres:18}
+    environment:
+      POSTGRES_USER: phema
+      POSTGRES_PASSWORD: phema
+      POSTGRES_DB: postgres
+      PGDATA: /var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${PHEMA_POSTGRES_PORT:-15432}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    mem_limit: 300m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U phema -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s

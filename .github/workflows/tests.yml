@@ -1,0 +1,155 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist
+      - run: vendor/bin/pint --test
+      - run: vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
+  sqlite:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4', '8.5']
+        laravel: ['12.*', '13.*']
+        stability: ['prefer-stable']
+        include:
+          - laravel: '12.*'
+            testbench: '10.*'
+          - laravel: '13.*'
+            testbench: '11.*'
+          - php: '8.3'
+            laravel: '12.*'
+            testbench: '10.*'
+            stability: 'prefer-lowest'
+    env:
+      PHEMA_TEST_ENGINES: sqlite
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer:v2
+      - run: |
+          composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
+          composer update --${{ matrix.stability }} --no-interaction --prefer-dist
+      - run: vendor/bin/pest --ci --fail-on-skipped
+
+  engines:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine:
+          - mysql-8.0
+          - mysql-8.4
+          - mariadb-10.6
+          - mariadb-11.8
+          - postgres-14
+          - postgres-18
+        php: ['8.3', '8.5']
+        include:
+          - php: '8.3'
+            laravel: '12.*'
+            testbench: '10.*'
+          - php: '8.5'
+            laravel: '13.*'
+            testbench: '11.*'
+          - engine: mysql-8.0
+            service: mysql
+            test_engine: mysql
+            image_var: PHEMA_MYSQL_IMAGE
+            image: 'mysql:8.0'
+          - engine: mysql-8.4
+            service: mysql
+            test_engine: mysql
+            image_var: PHEMA_MYSQL_IMAGE
+            image: 'mysql:8.4'
+          - engine: mariadb-10.6
+            service: mariadb
+            test_engine: mariadb
+            image_var: PHEMA_MARIADB_IMAGE
+            image: 'mariadb:10.6'
+          - engine: mariadb-11.8
+            service: mariadb
+            test_engine: mariadb
+            image_var: PHEMA_MARIADB_IMAGE
+            image: 'mariadb:11.8'
+          - engine: postgres-14
+            service: postgres
+            test_engine: pgsql
+            image_var: PHEMA_POSTGRES_IMAGE
+            image: 'postgres:14'
+          - engine: postgres-18
+            service: postgres
+            test_engine: pgsql
+            image_var: PHEMA_POSTGRES_IMAGE
+            image: 'postgres:18'
+    env:
+      PHEMA_TEST_ENGINES: ${{ matrix.test_engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer:v2
+      - name: Start database
+        run: |
+          export ${{ matrix.image_var }}="${{ matrix.image }}"
+          docker compose up -d --wait ${{ matrix.service }}
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
+          composer update --no-interaction --prefer-dist
+      - name: Run tests
+        run: vendor/bin/pest --ci --fail-on-skipped
+
+  portable:
+    runs-on: ubuntu-latest
+    env:
+      PHEMA_TEST_ENGINES: sqlite,mysql,mariadb,pgsql
+      PHEMA_MYSQL_IMAGE: mysql:8.4
+      PHEMA_MARIADB_IMAGE: mariadb:11.8
+      PHEMA_POSTGRES_IMAGE: postgres:18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+      - name: Start databases
+        run: docker compose up -d --wait
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:13.*" "orchestra/testbench:11.*" --no-interaction --no-update
+          composer update --no-interaction --prefer-dist
+      - name: Run tests
+        run: vendor/bin/pest --ci --fail-on-skipped
