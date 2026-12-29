@@ -22,6 +22,14 @@ final readonly class PhpLiteral
             return 'null';
         }
 
+        if ($value === PHP_INT_MIN) {
+            return '-'.PHP_INT_MAX.' - 1';
+        }
+
+        if (is_float($value)) {
+            return $this->float($value);
+        }
+
         if (! is_string($value)) {
             return var_export($value, true);
         }
@@ -47,5 +55,21 @@ final readonly class PhpLiteral
         }
 
         return '"'.$escaped.'"';
+    }
+
+    /**
+     * A process can change var_export()'s precision, so pin it while exporting.
+     */
+    private function float(float $value): string
+    {
+        $previous = ini_set('serialize_precision', '-1');
+
+        try {
+            return var_export($value, true);
+        } finally {
+            if ($previous !== false) {
+                ini_set('serialize_precision', $previous);
+            }
+        }
     }
 }

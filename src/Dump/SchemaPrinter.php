@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Dump;
 
+use InvalidArgumentException;
 use Phema\Translate\Call;
 use Phema\Translate\Raw;
 use Phema\Translate\Translation;
@@ -51,6 +52,12 @@ final readonly class SchemaPrinter
                     $lines[] = '';
                 }
 
+                if ($table->lines === []) {
+                    $lines[] = '        Schema::create('.$this->literal->export($table->name).', function (Blueprint $table) {});';
+
+                    continue;
+                }
+
                 $lines[] = '        Schema::create('.$this->literal->export($table->name).', function (Blueprint $table) {';
 
                 foreach ($table->lines as $chain) {
@@ -95,6 +102,10 @@ final readonly class SchemaPrinter
 
     private function call(Call $call): string
     {
+        if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/D', $call->method) !== 1) {
+            throw new InvalidArgumentException('Schema builder method names must be valid PHP method names.');
+        }
+
         $arguments = array_map(
             fn (array|bool|float|int|string|Raw|null $argument): string => $argument instanceof Raw
                 ? 'DB::raw('.$this->literal->export($argument->sql).')'

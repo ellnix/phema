@@ -2,10 +2,14 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Phema\Dump\PhpLiteral;
 use Phema\Dump\SchemaPrinter;
 use Phema\Model\Problem;
+use Phema\PhemaSchema;
 use Phema\Translate\Call;
 use Phema\Translate\Raw;
 use Phema\Translate\TableCalls;
@@ -49,9 +53,13 @@ function printerCases(): array
                 [new Call('timestamp', ['created_at', 0]), new Call('default', [new Raw('CURRENT_TIMESTAMP(0)')])],
             ]),
         ], [], [], [], 0)],
+        'empty-table' => ['empty-table', new Translation([
+            new TableCalls('empty', []),
+        ], [], [], [], 0)],
         'multiple' => ['multiple', new Translation([
             new TableCalls('users', [
                 [new Call('string', ['email', 255])],
+                [new Call('bigInteger', ['balance']), new Call('default', [PHP_INT_MIN])],
             ]),
             new TableCalls('settings', [
                 [
@@ -84,6 +92,75 @@ it('matches golden files and prints valid PHP', function (string $name, Translat
     expect($tokens)->not->toBeEmpty()
         ->and($php)->toEndWith("};\n");
 })->with(printerCases());
+
+it('evaluates every dynamic value without executing it as code', function () {
+    $hostile = "'); x(); // \\ \$schema\n";
+    $translation = new Translation([
+        new TableCalls($hostile, [[
+            new Call('text', [$hostile]),
+            new Call('comment', [$hostile]),
+            new Call('default', [new Raw($hostile)]),
+        ]]),
+    ], [$hostile], [], [], 0);
+    $php = (new SchemaPrinter(new PhpLiteral))->print($translation);
+    $schemaFacade = new class($hostile)
+    {
+        /** @var list<string> */
+        public array $tables = [];
+
+        public function __construct(private string $hostile) {}
+
+        public function create(string $name, Closure $callback): void
+        {
+            $this->tables[] = $name;
+            $blueprint = Mockery::mock(Blueprint::class);
+            $blueprint->shouldReceive('text')->once()->with($this->hostile)->andReturnSelf();
+            $blueprint->shouldReceive('comment')->once()->with($this->hostile)->andReturnSelf();
+            $blueprint->shouldReceive('default')->once()->with($this->hostile)->andReturnSelf();
+            $callback($blueprint);
+        }
+    };
+    $db = new class
+    {
+        /** @var list<string> */
+        public array $raw = [];
+
+        public function raw(string $sql): string
+        {
+            $this->raw[] = $sql;
+
+            return $sql;
+        }
+    };
+    Schema::swap($schemaFacade);
+    DB::swap($db);
+
+    try {
+        $schema = eval(substr($php, 5));
+
+        if (! $schema instanceof PhemaSchema) {
+            throw new RuntimeException('The printed schema did not evaluate to PhemaSchema.');
+        }
+
+        $schema->definition();
+
+        expect($schemaFacade->tables)->toBe([$hostile])
+            ->and($db->raw)->toBe([$hostile])
+            ->and($schema->migrations())->toBe([$hostile]);
+    } finally {
+        Schema::clearResolvedInstances();
+        DB::clearResolvedInstances();
+    }
+});
+
+it('rejects a method name that is not a single PHP method call', function () {
+    $translation = new Translation([
+        new TableCalls('posts', [[new Call("string('x'); system('id'); \$table->text", ['x'])]]),
+    ], [], [], [], 0);
+
+    expect(fn () => (new SchemaPrinter(new PhpLiteral))->print($translation))
+        ->toThrow(InvalidArgumentException::class, 'valid PHP method names');
+});
 
 it('passes the real Pint laravel preset', function () {
     $directory = sys_get_temp_dir().'/phema-printer-'.bin2hex(random_bytes(8));
