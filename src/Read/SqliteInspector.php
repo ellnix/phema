@@ -39,6 +39,8 @@ final class SqliteInspector implements Inspector
             }
 
             $definition = SqliteDefinition::parse($table['sql']);
+            // An integer primary key counts up only as the rowid, which needs no index of its own.
+            $indexedKey = in_array('pk', array_column($this->rows($connection, 'select origin from pragma_index_list(?)', $table['real']), 'origin'), true);
 
             foreach ($this->columns($connection, $table['real']) as $position => $column) {
                 $written = $definition->columns[$position] ?? null;
@@ -48,6 +50,10 @@ final class SqliteInspector implements Inspector
                     'collation' => $collation === null || strcasecmp($collation, 'binary') === 0 ? null : $collation,
                     'enum' => $written['enum'] ?? null,
                 ];
+
+                if ($indexedKey) {
+                    $fact['autoIncrement'] = false;
+                }
 
                 if ($column['dflt_value'] !== '') {
                     $fact += $this->defaultFacts($column['dflt_value'], $written['groupedDefault'] ?? false);

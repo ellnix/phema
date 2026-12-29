@@ -149,7 +149,11 @@ final class SqliteDefinition
                     continue 2;
                 case 'primary':
                     $this->skip('key');
-                    $this->skip('asc');
+
+                    // A descending key has an index of its own, which the pragmas report.
+                    if (! $this->skip('asc')) {
+                        $this->skip('desc');
+                    }
                     break;
                 case 'autoincrement':
                     $this->autoincrement = true;
