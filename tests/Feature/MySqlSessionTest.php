@@ -128,6 +128,17 @@ foreach (MySql::variants() as $variant) {
         }, ['modes' => ['ANSI_QUOTES', 'STRICT_TRANS_TABLES']]);
     });
 
+    test("{$variant}: prints a zero date as found where the sql_mode allows it", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            $a->statement("create table t (zero date default '0000-00-00', part datetime default '2020-00-10 00:00:00')");
+
+            [$file] = MySql::roundTrip($a, $b);
+
+            expect($file)->toContain("->default('0000-00-00')", "->default('2020-00-10 00:00:00')");
+            MySql::assertLoadedAs($a, $b);
+        }, ['modes' => ['NO_ENGINE_SUBSTITUTION']]);
+    });
+
     test("{$variant}: takes a longtext with a check on the table for no JSON", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             $a->statement('create table t (c longtext character set utf8mb4 collate utf8mb4_bin, constraint valid check (json_valid(c)))');
