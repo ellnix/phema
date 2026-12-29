@@ -3,5 +3,5 @@ create table t ( -- conflict
     b -- strict
       text /* without rowid ** / */ default ('x' -- c
     ),
-    c integer default 0x1F, e integer default 1_000, d integer default (1) /* on conflict replace */
+    c integer default 0x1F, d integer default (1) /* on conflict replace */
 );

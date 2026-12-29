@@ -49,3 +49,21 @@ it('writes byte-identical files for the same database twice', function () {
 
     expect(RoundTrip::of('sqlite', $ddl)['files'][0])->toBe(RoundTrip::of('sqlite', $ddl)['files'][0]);
 });
+
+it('is stable once WITHOUT ROWID is ignored', function () {
+    config(['phema.ignore' => ['option:t.without_rowid']]);
+
+    $result = RoundTrip::of('sqlite', 'create table t (id integer not null primary key) without rowid');
+
+    expect($result['files'][0])->toContain("\$table->bigIncrements('id');")
+        ->and($result['files'][1])->toBe($result['files'][0]);
+});
+
+it('takes a very long default', function () {
+    $long = str_repeat('a', 100_000);
+
+    $result = RoundTrip::of('sqlite', "create table t (a text default '{$long}')");
+
+    expect($result['files'][0])->toContain($long)
+        ->and($result['snapshots'][1])->toBe($result['snapshots'][0]);
+});
