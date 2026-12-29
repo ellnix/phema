@@ -1,0 +1,205 @@
+<?php
+
+namespace Phema\Tests\Support;
+
+use InvalidArgumentException;
+use PDO;
+use PDOException;
+use RuntimeException;
+
+/**
+ * Connection settings, reachability and per-worktree database names for the
+ * containers started by compose.yml.
+ */
+final class Engines
+{
+    private static ?EnginePlan $plan = null;
+
+    public static function plan(): EnginePlan
+    {
+        return self::$plan ??= EngineSelection::fromEnvironment()->plan(self::canConnect(...));
+    }
+
+    public static function canConnect(string $engine): bool
+    {
+        try {
+            if ($engine === 'sqlite') {
+                new PDO('sqlite::memory:');
+
+                return true;
+            }
+
+            $server = self::server($engine);
+            $dsn = match ($engine) {
+                'mysql', 'mariadb' => sprintf('mysql:host=%s;port=%d', $server['host'], $server['port']),
+                'pgsql' => sprintf('pgsql:host=%s;port=%d;dbname=postgres;connect_timeout=2', $server['host'], $server['port']),
+                default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
+            };
+
+            $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION];
+            if ($engine !== 'pgsql') {
+                $options[PDO::ATTR_TIMEOUT] = 2;
+            }
+
+            $pdo = new PDO($dsn, $server['user'], $server['password'], $options);
+            $pdo->query('select 1');
+
+            return true;
+        } catch (PDOException) {
+            return false;
+        }
+    }
+
+    /**
+     * The Laravel database connection config for an engine and database.
+     *
+     * @return array<string, mixed>
+     */
+    public static function connectionConfig(string $engine, string $database): array
+    {
+        if ($engine === 'sqlite') {
+            return [
+                'driver' => 'sqlite',
+                'database' => $database,
+                'prefix' => '',
+                'foreign_key_constraints' => true,
+            ];
+        }
+
+        $server = self::server($engine);
+
+        if ($engine === 'pgsql') {
+            return [
+                'driver' => 'pgsql',
+                'host' => $server['host'],
+                'port' => $server['port'],
+                'database' => $database,
+                'username' => $server['user'],
+                'password' => $server['password'],
+                'charset' => 'utf8',
+                'prefix' => '',
+                'prefix_indexes' => true,
+                'search_path' => 'public',
+                'sslmode' => 'prefer',
+            ];
+        }
+
+        return [
+            'driver' => $engine === 'mariadb' ? 'mariadb' : 'mysql',
+            'host' => $server['host'],
+            'port' => $server['port'],
+            'database' => $database,
+            'username' => $server['user'],
+            'password' => $server['password'],
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_unicode_ci',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+        ];
+    }
+
+    public static function databaseName(string $which = 'a'): string
+    {
+        if (! in_array($which, ['a', 'b'], true)) {
+            throw new InvalidArgumentException("Database suffix must be [a] or [b], got [{$which}].");
+        }
+
+        return sprintf('phema_%s_%s_%s', self::worktreeHash(), self::worker(), $which);
+    }
+
+    public static function createDatabase(string $engine, string $name): void
+    {
+        self::assertIdentifier($name);
+
+        $pdo = self::adminPdo($engine);
+
+        match ($engine) {
+            'mysql', 'mariadb' => $pdo->exec("CREATE DATABASE `{$name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"),
+            'pgsql' => $pdo->exec("CREATE DATABASE \"{$name}\""),
+            default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
+        };
+    }
+
+    public static function dropDatabase(string $engine, string $name): void
+    {
+        self::assertIdentifier($name);
+
+        $pdo = self::adminPdo($engine);
+
+        match ($engine) {
+            'mysql', 'mariadb' => $pdo->exec("DROP DATABASE IF EXISTS `{$name}`"),
+            'pgsql' => $pdo->exec("DROP DATABASE IF EXISTS \"{$name}\" WITH (FORCE)"),
+            default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
+        };
+    }
+
+    private static function adminPdo(string $engine): PDO
+    {
+        $server = self::server($engine);
+
+        $dsn = match ($engine) {
+            'mysql', 'mariadb' => sprintf('mysql:host=%s;port=%d', $server['host'], $server['port']),
+            'pgsql' => sprintf('pgsql:host=%s;port=%d;dbname=postgres', $server['host'], $server['port']),
+            default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
+        };
+
+        $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION];
+        if ($engine !== 'pgsql') {
+            $options[PDO::ATTR_TIMEOUT] = 5;
+        }
+
+        return new PDO($dsn, $server['user'], $server['password'], $options);
+    }
+
+    /**
+     * @return array{host: string, port: int, user: string, password: string}
+     */
+    private static function server(string $engine): array
+    {
+        $port = match ($engine) {
+            'mysql' => (int) (getenv('PHEMA_MYSQL_PORT') ?: 13306),
+            'mariadb' => (int) (getenv('PHEMA_MARIADB_PORT') ?: 13307),
+            'pgsql' => (int) (getenv('PHEMA_POSTGRES_PORT') ?: 15432),
+            default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
+        };
+
+        return [
+            'host' => '127.0.0.1',
+            'port' => $port,
+            'user' => $engine === 'pgsql' ? 'phema' : 'root',
+            'password' => 'phema',
+        ];
+    }
+
+    private static function worktreeHash(): string
+    {
+        $path = realpath(dirname(__DIR__, 2));
+
+        if ($path === false) {
+            throw new RuntimeException('Cannot resolve the worktree path.');
+        }
+
+        return substr(hash('sha256', $path), 0, 12);
+    }
+
+    private static function worker(): string
+    {
+        $worker = getenv('TEST_TOKEN');
+        if ($worker === false || $worker === '') {
+            return '1';
+        }
+
+        $clean = preg_replace('/[^A-Za-z0-9]/', '', $worker);
+
+        return $clean === null || $clean === '' ? '1' : $clean;
+    }
+
+    private static function assertIdentifier(string $name): void
+    {
+        if (preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
+            throw new InvalidArgumentException("Invalid database name [{$name}].");
+        }
+    }
+}
