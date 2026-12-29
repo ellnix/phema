@@ -101,6 +101,7 @@ it('evaluates every dynamic value without executing it as code', function () {
             new Call('comment', [$hostile]),
             new Call('default', [new Raw($hostile)]),
         ]]),
+        new TableCalls($hostile, []),
     ], [$hostile], [], [], 0);
     $php = (new SchemaPrinter(new PhpLiteral))->print($translation);
     $schemaFacade = new class($hostile)
@@ -114,9 +115,13 @@ it('evaluates every dynamic value without executing it as code', function () {
         {
             $this->tables[] = $name;
             $blueprint = Mockery::mock(Blueprint::class);
-            $blueprint->shouldReceive('text')->once()->with($this->hostile)->andReturnSelf();
-            $blueprint->shouldReceive('comment')->once()->with($this->hostile)->andReturnSelf();
-            $blueprint->shouldReceive('default')->once()->with($this->hostile)->andReturnSelf();
+
+            if (count($this->tables) === 1) {
+                $blueprint->shouldReceive('text')->once()->with($this->hostile)->andReturnSelf();
+                $blueprint->shouldReceive('comment')->once()->with($this->hostile)->andReturnSelf();
+                $blueprint->shouldReceive('default')->once()->with($this->hostile)->andReturnSelf();
+            }
+
             $callback($blueprint);
         }
     };
@@ -144,7 +149,7 @@ it('evaluates every dynamic value without executing it as code', function () {
 
         $schema->definition();
 
-        expect($schemaFacade->tables)->toBe([$hostile])
+        expect($schemaFacade->tables)->toBe([$hostile, $hostile])
             ->and($db->raw)->toBe([$hostile])
             ->and($schema->migrations())->toBe([$hostile]);
     } finally {

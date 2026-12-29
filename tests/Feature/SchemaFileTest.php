@@ -143,6 +143,19 @@ test('write keeps the existing file mode', function () {
         ->and(file_get_contents($path))->toBe("<?php return 'new';\n");
 });
 
+test('write explains when the existing schema file is not writable', function () {
+    $path = SchemaFileTestFiles::path();
+    $old = "<?php return 'old';\n";
+    $file = app(SchemaFile::class);
+    $file->write($old);
+    chmod($path, 0444);
+
+    expect(fn () => $file->write("<?php return 'new';\n"))
+        ->toThrow(RuntimeException::class, "Phema schema file [{$path}] is not writable")
+        ->and(file_get_contents($path))->toBe($old)
+        ->and(glob($path.'*'))->toBe([$path]);
+});
+
 test('write leaves an unchanged file untouched', function () {
     $path = SchemaFileTestFiles::path();
     $file = app(SchemaFile::class);
