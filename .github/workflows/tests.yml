@@ -51,10 +51,10 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
+          extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite
           tools: composer:v2
       - run: |
-          composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
-          composer update --${{ matrix.stability }} --no-interaction --prefer-dist
+          composer update --with "laravel/framework:${{ matrix.laravel }}" --with "orchestra/testbench:${{ matrix.testbench }}" --${{ matrix.stability }} --no-interaction --prefer-dist
       - run: vendor/bin/pest --ci --fail-on-skipped
 
   engines:
@@ -117,15 +117,14 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
+          extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite
           tools: composer:v2
       - name: Start database
         run: |
           export ${{ matrix.image_var }}="${{ matrix.image }}"
           docker compose up -d --wait ${{ matrix.service }}
       - name: Install dependencies
-        run: |
-          composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
-          composer update --no-interaction --prefer-dist
+        run: composer update --with "laravel/framework:${{ matrix.laravel }}" --with "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --prefer-dist
       - name: Run tests
         run: vendor/bin/pest --ci --fail-on-skipped
 
@@ -144,12 +143,11 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
+          extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite
           tools: composer:v2
       - name: Start databases
         run: docker compose up -d --wait
       - name: Install dependencies
-        run: |
-          composer require "laravel/framework:13.*" "orchestra/testbench:11.*" --no-interaction --no-update
-          composer update --no-interaction --prefer-dist
+        run: composer update --with "laravel/framework:13.*" --with "orchestra/testbench:11.*" --no-interaction --prefer-dist
       - name: Run tests
         run: vendor/bin/pest --ci --fail-on-skipped
