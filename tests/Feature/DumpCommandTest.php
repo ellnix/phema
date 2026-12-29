@@ -225,3 +225,20 @@ it('leaves everything outside the prefix to its owner', function (bool $prefixIn
             ->and($output)->not->toContain('theirs');
     });
 })->with([[true, 'app_posts_a_unique'], [false, 'posts_a_unique']]);
+
+it('reads the migration names from the configured table', function (string|array $setting) {
+    onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path) use ($setting): void {
+        config(['database.migrations' => $setting]);
+        DB::connection($a->connection)->statement('create table history (id integer primary key autoincrement not null, migration varchar not null, batch integer not null)');
+        DB::connection($a->connection)->insert("insert into history (migration, batch) values ('2024_01_01_000000_create_first', 1)");
+
+        [$exit] = phemaDump();
+
+        expect($exit)->toBe(0)
+            ->and((string) file_get_contents($path))->toContain("'2024_01_01_000000_create_first'")
+            ->and((string) file_get_contents($path))->not->toContain("create('history'");
+    });
+})->with([
+    'a name' => ['history'],
+    'the array form' => [['table' => 'history']],
+]);

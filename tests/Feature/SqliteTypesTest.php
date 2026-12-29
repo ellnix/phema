@@ -78,6 +78,8 @@ it('keeps defaults as the values they are', function (string $definition, string
     'a number' => ['integer default 5', "->default(DB::raw('5'))"],
     'a boolean' => ["tinyint(1) default '0'", '->default(false)'],
     'the current time' => ['datetime default CURRENT_TIMESTAMP', '->useCurrent()'],
+    'the current time on a date' => ['date default CURRENT_TIMESTAMP', "->default(DB::raw('CURRENT_TIMESTAMP'))"],
+    'the default collation' => ['text collate binary', "->text('c')->nullable();\n"],
     'an expression' => ['integer default (1 + 2)', "->default(DB::raw('(1 + 2)'))"],
     'null as written' => ['integer default null', "->default(DB::raw('null'))"],
 ]);
