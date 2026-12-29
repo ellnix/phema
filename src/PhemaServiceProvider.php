@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phema;
 
 use Illuminate\Support\ServiceProvider;
+use Phema\Console\LoadCommand;
 
 class PhemaServiceProvider extends ServiceProvider
 {
@@ -15,6 +16,10 @@ class PhemaServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        if ($this->app->runningInConsole()) {
+            $this->commands([LoadCommand::class]);
+        }
+
         $this->publishes([
             __DIR__.'/../config/phema.php' => config_path('phema.php'),
         ], 'phema-config');

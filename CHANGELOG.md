@@ -9,4 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Load portable PHP schemas with `phema:load`, deferred foreign keys, and migration tracking.
+
+### Added
+
 - Add deterministic, atomic PHP schema file printing and loading (#3).
