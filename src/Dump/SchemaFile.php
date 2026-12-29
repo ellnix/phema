@@ -32,8 +32,10 @@ final readonly class SchemaFile
         $path = $this->path();
 
         try {
-            if (token_get_all($php, TOKEN_PARSE) === []) {
-                throw new RuntimeException("Phema generated an empty schema file for [{$path}]; the existing file was not changed.");
+            $tokens = token_get_all($php, TOKEN_PARSE);
+
+            if ($tokens === [] || ! is_array($tokens[0]) || $tokens[0][0] !== T_OPEN_TAG) {
+                throw new RuntimeException("Phema generated a schema file without a PHP opening tag for [{$path}]; the existing file was not changed.");
             }
         } catch (ParseError $error) {
             throw new RuntimeException("Phema generated invalid PHP for [{$path}]; the existing file was not changed.", 0, $error);
@@ -65,8 +67,14 @@ final readonly class SchemaFile
     private function replace(string $path, string $php, int $mode): void
     {
         clearstatcache(true, $path);
-        $target = realpath($path) ?: $path;
-        $directory = dirname($target);
+        $resolvedTarget = realpath($path);
+        $directory = realpath(dirname($resolvedTarget === false ? $path : $resolvedTarget));
+
+        if ($directory === false) {
+            throw new RuntimeException("Could not resolve the schema file directory for [{$path}]; the existing file was not changed.");
+        }
+
+        $target = $directory.DIRECTORY_SEPARATOR.basename($resolvedTarget === false ? $path : $resolvedTarget);
         $temporary = @tempnam($directory, basename($target));
 
         if ($temporary === false || dirname($temporary) !== $directory) {
@@ -90,6 +98,10 @@ final readonly class SchemaFile
 
             if (! @rename($temporary, $target)) {
                 throw new RuntimeException("Could not replace the schema file [{$path}]; the existing file was not changed.");
+            }
+
+            if (function_exists('opcache_invalidate')) {
+                @opcache_invalidate($target, true);
             }
         } catch (Throwable $error) {
             @unlink($temporary);

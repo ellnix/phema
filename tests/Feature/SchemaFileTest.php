@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
+use Illuminate\Config\Repository;
 use Illuminate\Filesystem\Filesystem;
 use Phema\Dump\SchemaFile;
 use Phema\PhemaSchema;
+use Symfony\Component\Process\Process;
 
 final class SchemaFileTestFiles
 {
@@ -93,6 +95,41 @@ test('a failed temporary write preserves the old file and reports an error', fun
     'failed write' => false,
 ]);
 
+test('the first write resolves a symlinked parent directory', function () {
+    $path = SchemaFileTestFiles::path();
+    $root = dirname(dirname($path));
+    $actual = $root.'/actual';
+    mkdir($actual, 0755, true);
+    symlink($actual, $root.'/linked');
+    config()->set('phema.schema_file', $root.'/linked/schema.php');
+
+    expect(app(SchemaFile::class)->write("<?php return 'schema';\n"))->toBeTrue()
+        ->and(file_get_contents($actual.'/schema.php'))->toBe("<?php return 'schema';\n");
+});
+
+test('the first write resolves dot segments in its directory', function () {
+    $path = SchemaFileTestFiles::path();
+    config()->set('phema.schema_file', dirname($path).'/./schema.php');
+
+    expect(app(SchemaFile::class)->write("<?php return 'schema';\n"))->toBeTrue()
+        ->and(file_get_contents($path))->toBe("<?php return 'schema';\n");
+});
+
+test('write keeps a schema file symlink and replaces its target', function () {
+    $path = SchemaFileTestFiles::path();
+    $target = dirname($path).'/target.php';
+    config()->set('phema.schema_file', $target);
+    app(SchemaFile::class)->write("<?php return 'old';\n");
+    symlink($target, $path);
+    config()->set('phema.schema_file', $path);
+
+    app(SchemaFile::class)->write("<?php return 'new';\n");
+
+    expect(is_link($path))->toBeTrue()
+        ->and(file_get_contents($target))->toBe("<?php return 'new';\n")
+        ->and(file_get_contents($path))->toBe("<?php return 'new';\n");
+});
+
 test('write keeps the existing file mode', function () {
     $path = SchemaFileTestFiles::path();
     $file = app(SchemaFile::class);
@@ -132,6 +169,18 @@ test('a parse failure leaves the old file untouched', function () {
         ->and(file_get_contents($path))->toBe($old);
 });
 
+test('write uses database/schema.php when the configured path is absent', function () {
+    $path = base_path('database/schema.php');
+    $file = new SchemaFile(new Filesystem, new Repository, app());
+
+    try {
+        expect($file->write("<?php return 'schema';\n"))->toBeTrue()
+            ->and(file_get_contents($path))->toBe("<?php return 'schema';\n");
+    } finally {
+        (new Filesystem)->delete($path);
+    }
+});
+
 test('load returns the schema from an absolute file path', function () {
     $path = SchemaFileTestFiles::path();
     config()->set('phema.schema_file', $path);
@@ -153,9 +202,23 @@ return new class extends PhemaSchema
 PHP);
 
     $schema = $file->load();
+    $loadedAgain = $file->load();
 
     expect($schema)->toBeInstanceOf(PhemaSchema::class)
-        ->and($schema->migrations())->toBe(['2024_01_01_000000_create_posts_table']);
+        ->and($schema->migrations())->toBe(['2024_01_01_000000_create_posts_table'])
+        ->and($loadedAgain)->toBeInstanceOf(PhemaSchema::class)
+        ->and($loadedAgain->migrations())->toBe(['2024_01_01_000000_create_posts_table']);
+});
+
+test('a file without a PHP opening tag cannot replace a good schema', function () {
+    $path = SchemaFileTestFiles::path();
+    $old = "<?php return 'old';\n";
+    $file = app(SchemaFile::class);
+    $file->write($old);
+
+    expect(fn () => $file->write('hello'))
+        ->toThrow(RuntimeException::class, 'without a PHP opening tag')
+        ->and(file_get_contents($path))->toBe($old);
 });
 
 test('load explains when the file is missing', function () {
@@ -163,6 +226,72 @@ test('load explains when the file is missing', function () {
 
     expect(fn () => app(SchemaFile::class)->load())
         ->toThrow(RuntimeException::class, "Phema schema file [{$path}] is missing or is not a file.");
+});
+
+test('load sees a replacement in the same opcache-enabled process', function () {
+    $path = SchemaFileTestFiles::path();
+    (new Filesystem)->makeDirectory(dirname($path), 0755, true);
+    $old = <<<'PHP'
+<?php
+
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void {}
+
+    public function migrations(): array
+    {
+        return ['old'];
+    }
+};
+PHP;
+    file_put_contents($path, $old);
+    touch($path, time() - 10);
+    $code = <<<'PHP'
+if (! function_exists('opcache_invalidate') || ini_get('opcache.enable_cli') !== '1') {
+    throw new RuntimeException('CLI opcache is required for this regression test.');
+}
+
+require $argv[2].'/vendor/autoload.php';
+
+$app = new Illuminate\Foundation\Application($argv[2]);
+$config = new Illuminate\Config\Repository(['phema' => ['schema_file' => $argv[1]]]);
+$file = new Phema\Dump\SchemaFile(new Illuminate\Filesystem\Filesystem, $config, $app);
+
+echo $file->load()->migrations()[0], "\n";
+
+$new = <<<'SCHEMA'
+<?php
+
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void {}
+
+    public function migrations(): array
+    {
+        return ['new'];
+    }
+};
+SCHEMA;
+
+$file->write($new);
+echo $file->load()->migrations()[0], "\n";
+PHP;
+    $process = new Process([
+        PHP_BINARY,
+        '-d', 'opcache.enable_cli=1',
+        '-d', 'opcache.file_update_protection=2',
+        '-r', $code,
+        $path,
+        dirname(__DIR__, 2),
+    ]);
+    $process->run();
+
+    expect($process->isSuccessful())->toBeTrue($process->getErrorOutput())
+        ->and($process->getOutput())->toBe("old\nnew\n");
 });
 
 test('load rejects a file that returns something else', function () {
