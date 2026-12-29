@@ -1,0 +1,179 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist
+      - run: vendor/bin/pint --test
+      - run: vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4', '8.5']
+        laravel: ['12.*', '13.*']
+        stability: ['prefer-stable']
+        include:
+          - laravel: '12.*'
+            testbench: '10.*'
+            laravel_major: '12'
+          - laravel: '13.*'
+            testbench: '11.*'
+            laravel_major: '13'
+          - php: '8.3'
+            laravel: '12.*'
+            testbench: '10.*'
+            laravel_major: '12'
+            stability: 'prefer-lowest'
+    env:
+      PHEMA_TEST_ENGINES: sqlite
+      PHEMA_EXPECTED_LARAVEL: ${{ matrix.laravel_major }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite
+          tools: composer:v2
+      - name: Lint PHP files with PHP 8.3
+        if: ${{ matrix.php == '8.3' }}
+        run: find config src tests -name '*.php' -print0 | xargs -0 -n1 php -l
+      - run: |
+          composer update --with "laravel/framework:${{ matrix.laravel }}" --with "orchestra/testbench:${{ matrix.testbench }}" --${{ matrix.stability }} --no-interaction --prefer-dist
+      - run: vendor/bin/pest --ci --fail-on-skipped
+
+  engines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine:
+          - mysql-8.0
+          - mysql-8.4
+          - mariadb-10.6
+          - mariadb-11.8
+          - postgres-14
+          - postgres-18
+        php: ['8.3', '8.5']
+        include:
+          - php: '8.3'
+            laravel: '12.*'
+            testbench: '10.*'
+            laravel_major: '12'
+          - php: '8.5'
+            laravel: '13.*'
+            testbench: '11.*'
+            laravel_major: '13'
+          - engine: mysql-8.0
+            service: mysql
+            test_engine: mysql
+            image_var: PHEMA_MYSQL_IMAGE
+            image: 'mysql:8.0'
+            version: '8.0'
+          - engine: mysql-8.4
+            service: mysql
+            test_engine: mysql
+            image_var: PHEMA_MYSQL_IMAGE
+            image: 'mysql:8.4'
+            version: '8.4'
+          - engine: mariadb-10.6
+            service: mariadb
+            test_engine: mariadb
+            image_var: PHEMA_MARIADB_IMAGE
+            image: 'mariadb:10.6'
+            version: '10.6'
+          - engine: mariadb-11.8
+            service: mariadb
+            test_engine: mariadb
+            image_var: PHEMA_MARIADB_IMAGE
+            image: 'mariadb:11.8'
+            version: '11.8'
+          - engine: postgres-14
+            service: postgres
+            test_engine: pgsql
+            image_var: PHEMA_POSTGRES_VERSION
+            image: '14'
+            version: '14'
+          - engine: postgres-18
+            service: postgres
+            test_engine: pgsql
+            image_var: PHEMA_POSTGRES_VERSION
+            image: '18'
+            version: '18'
+    env:
+      PHEMA_TEST_ENGINES: ${{ matrix.test_engine }}
+      PHEMA_EXPECTED_LARAVEL: ${{ matrix.laravel_major }}
+      PHEMA_EXPECTED_SERVER_VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite
+          tools: composer:v2
+      - name: Start database
+        run: |
+          echo "${{ matrix.image_var }}=${{ matrix.image }}" >> "$GITHUB_ENV"
+          export ${{ matrix.image_var }}="${{ matrix.image }}"
+          docker compose up -d --wait ${{ matrix.service }}
+      - name: Install dependencies
+        run: composer update --with "laravel/framework:${{ matrix.laravel }}" --with "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --prefer-dist
+      - name: Run tests
+        run: vendor/bin/pest --ci --fail-on-skipped
+
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PHEMA_TEST_ENGINES: sqlite,mysql,mariadb,pgsql
+      PHEMA_MYSQL_IMAGE: mysql:8.4
+      PHEMA_MARIADB_IMAGE: mariadb:11.8
+      PHEMA_POSTGRES_VERSION: '18'
+      PHEMA_EXPECTED_LARAVEL: '13'
+      PHEMA_EXPECTED_MYSQL: '8.4'
+      PHEMA_EXPECTED_MARIADB: '11.8'
+      PHEMA_EXPECTED_PGSQL: '18'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4'
+          coverage: none
+          extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite
+          tools: composer:v2
+      - name: Start databases
+        run: docker compose up -d --wait
+      - name: Install dependencies
+        run: composer update --with "laravel/framework:13.*" --with "orchestra/testbench:11.*" --no-interaction --prefer-dist
+      - name: Run tests
+        run: vendor/bin/pest --ci --fail-on-skipped

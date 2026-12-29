@@ -1,0 +1,67 @@
+{
+    "name": "ellnix/phema",
+    "description": "Dump the current database structure into one PHP file written with Laravel's schema builder, and load it back",
+    "keywords": [
+        "laravel",
+        "database",
+        "schema",
+        "migrations",
+        "dump"
+    ],
+    "homepage": "https://github.com/ellnix/phema",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "ellnix",
+            "role": "Developer"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/ellnix/phema/issues",
+        "source": "https://github.com/ellnix/phema"
+    },
+    "require": {
+        "php": "^8.3",
+        "ext-tokenizer": "*",
+        "illuminate/console": "^12.20 || ^13.0",
+        "illuminate/contracts": "^12.20 || ^13.0",
+        "illuminate/database": "^12.20 || ^13.0",
+        "illuminate/filesystem": "^12.20 || ^13.0",
+        "illuminate/support": "^12.20 || ^13.0"
+    },
+    "require-dev": {
+        "larastan/larastan": "^3.0",
+        "laravel/pint": "^1.0",
+        "orchestra/testbench": "^10.0 || ^11.0",
+        "pestphp/pest": "^4.0",
+        "pestphp/pest-plugin-laravel": "^4.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Phema\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Phema\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "pest",
+        "format": "pint",
+        "analyse": "phpstan analyse"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Phema\\PhemaServiceProvider"
+            ]
+        }
+    }
+}
