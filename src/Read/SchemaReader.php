@@ -283,7 +283,7 @@ final class SchemaReader
     }
 
     /**
-     * @return list<string> In the order Laravel records them.
+     * @return list<string> In no order that means anything: the translator sorts them.
      */
     private function migrations(Connection $connection, string $table): array
     {
@@ -291,9 +291,7 @@ final class SchemaReader
             return [];
         }
 
-        $names = $connection->table($table)->useWritePdo()
-            ->orderBy('batch')->orderBy('migration')
-            ->pluck('migration')->all();
+        $names = $connection->table($table)->useWritePdo()->pluck('migration')->all();
 
         return array_values(array_filter($names, is_string(...)));
     }

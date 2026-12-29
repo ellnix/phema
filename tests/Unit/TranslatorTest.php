@@ -104,8 +104,8 @@ it('writes every option of indexes, keys and tables', function () {
 });
 
 it('takes the whole name as the charset of a collation without underscore', function () {
-    expect(Printed::tables(translated([Make::table(collation: 'binary')]))['posts'])
-        ->toBe(["charset('binary')", "collation('binary')"]);
+    expect(Printed::tables(translated([Make::table(columns: [Make::column('a', 'string')], collation: 'binary')]))['posts'])
+        ->toBe(["charset('binary')", "collation('binary')", "string('a')"]);
 });
 
 it('leaves a foreign key without a name unnamed', function () {
@@ -297,11 +297,16 @@ it('allows a comma where Laravel does not split on it', function () {
     expect(Printed::problems(translated([$table])))->toBe([]);
 });
 
-it('hands on migrations and the count of unprefixed tables', function () {
-    $translation = (new Translator)->translate(new Database([], ['b', 'a'], [], 3), new SpellingTypeMap, new Ignore([]), 'sqlite');
+it('sorts migrations by the bytes of their names and hands on the count of unprefixed tables', function () {
+    $database = new Database([], ['b', 'a_10', 'a_9', 'B'], [], 3);
+    $translation = (new Translator)->translate($database, new SpellingTypeMap, new Ignore([]), 'sqlite');
 
-    expect($translation->migrations)->toBe(['b', 'a'])
+    expect($translation->migrations)->toBe(['B', 'a_10', 'a_9', 'b'])
         ->and($translation->unprefixedTables)->toBe(3);
+});
+
+it('reports a table without columns', function () {
+    expect(Printed::problems(translated([Make::table()], 'pgsql')))->toBe(['table:posts']);
 });
 
 /**

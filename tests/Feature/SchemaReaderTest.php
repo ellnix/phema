@@ -107,7 +107,9 @@ foreach ($plan->run as $engine) {
             [$key] = $posts->foreignKeys;
 
             expect(tableNames($database))->toBe(['posts', 'users'])
-                ->and($database->migrations)->toBe(['2024_01_01_000000_first', '2024_01_02_000000_second', '2023_01_01_000000_later'])
+                ->and($database->migrations)->toEqualCanonicalizing([
+                    '2023_01_01_000000_later', '2024_01_01_000000_first', '2024_01_02_000000_second',
+                ])
                 ->and($database->problems)->toBe([])
                 ->and($database->unprefixedTables)->toBe(0)
                 ->and($posts->indexes)->toBe([$index])

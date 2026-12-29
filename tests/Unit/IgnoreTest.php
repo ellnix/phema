@@ -133,6 +133,13 @@ it('takes wildcards over several objects and sorts what it left out', function (
         ]);
 });
 
+it('reports a table that ignore left without columns', function () {
+    $table = Make::table(columns: [Make::column('a', 'integer')]);
+
+    expect(Printed::problems(ignoring(['column:posts.a'], [$table])))->toBe(['table:posts'])
+        ->and(ignoring(['column:posts.a', 'table:posts'], [$table])->problems)->toBe([]);
+});
+
 it('reports an index or primary key that uses an ignored column', function () {
     $table = Make::table(
         columns: [Make::column('a', 'integer'), Make::column('b', 'integer')],
@@ -273,7 +280,10 @@ it('keeps the number of a duplicate key when the one before it is ignored', func
 });
 
 it('names a composite unnamed key with its columns joined by commas', function () {
-    $posts = Make::table('posts', [], [], [Make::foreignKey(null, ['a', 'b'], 'users', ['x', 'y'])]);
+    $posts = Make::table('posts',
+        columns: [Make::column('a', 'integer'), Make::column('b', 'integer')],
+        foreignKeys: [Make::foreignKey(null, ['a', 'b'], 'users', ['x', 'y'])],
+    );
 
     expect(Printed::problems(ignoring([], [$posts])))->toBe(['foreign:posts.a,b>users.x,y']);
 });

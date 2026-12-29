@@ -96,8 +96,17 @@ final class Translator
                 continue;
             }
 
+            // MySQL and SQLite cannot create such a table.
+            if ($table->columns === []) {
+                $problems[] = new Problem('table', null, $table->name, 'has no columns left');
+            }
+
             $chains[$table->name] = $this->chains($table, $original[$table->name], $types, $problems);
         }
+
+        // By name, not by batch: developers who ran the same migrations in another order get the same file.
+        $migrations = $db->migrations;
+        sort($migrations, SORT_STRING);
 
         $chains = $this->matchSignedness($chains, $byName, $driver);
         $tables = [];
@@ -119,7 +128,7 @@ final class Translator
         $leftOut = array_keys($leftOut);
         sort($leftOut, SORT_STRING);
 
-        return new Translation($tables, $db->migrations, $problems, $leftOut, $db->unprefixedTables);
+        return new Translation($tables, $migrations, $problems, $leftOut, $db->unprefixedTables);
     }
 
     /**
