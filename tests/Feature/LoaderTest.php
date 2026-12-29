@@ -135,6 +135,10 @@ foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
 
             $table = collect($builder->getTables())->firstWhere('name', 'settings');
 
+            if ($table === null) {
+                throw new RuntimeException('The settings table is missing.');
+            }
+
             DB::connection($database->connection)->table('settings')->insert(['id' => 1]);
 
             expect(DB::connection($database->connection)->table('settings')->value('class_name'))->toBe('App\Models\User')
@@ -189,7 +193,7 @@ test('PostgreSQL creates extensions required by columns', function () {
 
         expect($statements)->toContain('create extension if not exists "postgis"')
             ->and($statements)->toContain('create extension if not exists "vector"')
-            ->and($connection->selectOne("select count(*) as count from pg_extension where extname in ('postgis', 'vector')")->count)
+            ->and($connection->scalar("select count(*) from pg_extension where extname in ('postgis', 'vector')"))
             ->toBe(2)
             ->and(Schema::connection($database->connection)->getColumn('places', 'embedding')['type_name'])->toBe('vector');
     } finally {
