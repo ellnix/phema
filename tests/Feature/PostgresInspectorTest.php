@@ -500,13 +500,15 @@ it('never reads a replica', function () {
     $config = config()->array("database.connections.{$database->connection}");
     config(["database.connections.{$database->connection}" => [
         ...$config,
-        'read' => ['database' => $replica->name],
+        // No current schema there, so that even "select current_schema()" shows where it went.
+        'read' => ['database' => $replica->name, 'search_path' => 'missing'],
         'write' => ['database' => $database->name],
     ]]);
     Postgres::reconnect($database->connection);
     $connection = Postgres::connection($database);
 
-    // The replica is empty, so anything read from it would be missing.
+    // The replica is empty, so anything read from it would be missing. The reading transaction keeps
+    // every query off it, and the queries ask for the write connection besides.
     expect($connection->scalar("select to_regclass('public.t')"))->toBeNull()
         ->and($read($connection))->toEqual($expected)
         ->and($expected[3])->toHaveCount(2);
