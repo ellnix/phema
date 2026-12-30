@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\QueryException;
 use Phema\Model\Column;
 use Phema\Read\MySqlInspector;
 use Phema\Tests\Support\Engines;
@@ -82,6 +83,48 @@ foreach (MySql::variants() as $variant) {
             expect(Printed::problems($translation))->toBe([])
                 ->and(Printed::tables($translation)['defaults'])
                 ->toContain("boolean('enabled').default(true).nullable()", "boolean('disabled').default(false).nullable()");
+
+            MySql::roundTrip($a, $b);
+            MySql::assertLoadedAs($a, $b);
+        });
+    });
+
+    test("{$variant}: reads every ASCII byte of a default as it is", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            $bytes = implode('', array_map(chr(...), range(0, 127)));
+            // Laravel writes no backslash in an enum value, and "?" may stand for anything there.
+            $value = str_replace(['\\', '?'], '', $bytes);
+            $a->getPdo()->exec('create table bytes (d varchar(200) default '.$a->getPdo()->quote($bytes)
+                .', e enum('.$a->getPdo()->quote($value).') default '.$a->getPdo()->quote($value).')');
+
+            $columns = mySqlColumns($a, 'bytes');
+
+            expect($columns['d']->default)->toBe($bytes)
+                ->and($columns['e']->enum)->toBe([$value])
+                ->and($columns['e']->default)->toBe($value);
+
+            MySql::roundTrip($a, $b);
+            MySql::assertLoadedAs($a, $b);
+        });
+    });
+
+    test("{$variant}: reads every ASCII byte of a text default, which MariaDB escapes differently", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            // MySQL takes no literal default for text.
+            if (! $a->isMaria()) {
+                expect(fn () => $a->statement("create table bytes (d text default 'x')"))->toThrow(QueryException::class);
+
+                return;
+            }
+
+            // With a "?" the inspector would ask for the value instead of reading the literal.
+            $bytes = str_replace('?', '', implode('', array_map(chr(...), range(0, 127))));
+            $a->getPdo()->exec('create table bytes (d text default '.$a->getPdo()->quote($bytes)
+                .', j json default '.$a->getPdo()->quote($bytes).')');
+
+            $columns = mySqlColumns($a, 'bytes');
+
+            expect([$columns['d']->default, $columns['j']->default])->toBe([$bytes, $bytes]);
 
             MySql::roundTrip($a, $b);
             MySql::assertLoadedAs($a, $b);

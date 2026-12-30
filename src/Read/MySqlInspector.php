@@ -1262,18 +1262,24 @@ final class MySqlInspector implements Inspector
         return array_map($this->sqlString(...), $matches[0]);
     }
 
+    /**
+     * The escapes servers were seen to write: MariaDB uses more of them for the
+     * literal default of a text or blob column than anywhere else. Another one
+     * would be guessed at, so it stops the dump.
+     */
     private function sqlString(string $literal): string
     {
         return (string) preg_replace_callback(
             "/''|\\\\(.)/s",
             fn (array $match): string => match ($match[1] ?? "'") {
+                "'", '\\' => $match[1] ?? "'",
                 '0' => "\0",
                 'b' => "\x08",
                 'n' => "\n",
                 'r' => "\r",
                 't' => "\t",
                 'Z' => "\x1A",
-                default => $match[1] ?? "'",
+                default => throw new UnexpectedValueException("The server wrote the escape [{$match[0]}], which is not known."),
             },
             substr($literal, 1, -1),
         );
