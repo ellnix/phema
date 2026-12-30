@@ -333,7 +333,7 @@ Also refused:
 
 ## When a setup is refused
 
-`phema:setup:fresh` drops nothing when it cannot be sure that it will drop the right thing and be able to load afterwards. It refuses when:
+`phema:setup:fresh` checks what it can before it drops anything, and then drops nothing. That is not every way a load can fail. It refuses when:
 
 - the schema file is missing, is not valid PHP, does not return a Phema schema, or lists something else than migration names. Errors inside `definition()`, including a [refused expression](#a-load-refuses-an-expression) or enum column, only show during the load, after the wipe
 - the connection can reach more than one server: a list under `write`, or several hosts
@@ -344,7 +344,7 @@ Also refused:
 - the SQLite database is in use by an open transaction, or by anyone while it is in WAL mode. It may wait a minute before it says so, so stop other processes that use the file first. A database in WAL mode is put back into WAL mode afterwards
 - `--drop-types` is given for another engine than PostgreSQL
 - `DB::prohibitDestructiveCommands()` is on
-- the load would be refused anyway: under the `NO_BACKSLASH_ESCAPES` SQL mode of MySQL and MariaDB, where defaults and comments would be damaged, on PostgreSQL without a current schema, or with a [refused table prefix](#a-load-refuses-an-expression)
+- the connection would make every load fail: under the `NO_BACKSLASH_ESCAPES` SQL mode of MySQL and MariaDB, where defaults and comments would be damaged, on PostgreSQL without a current schema, or with a [refused table prefix](#a-load-refuses-an-expression)
 
 `phema:setup` shares the rules about reaching one server: it refuses a list under `write`, several hosts, and a `::read` connection that is configured differently from the write server. Several `read` servers beside one `write` server are fine. On Laravel 12, `phema:setup` then needs the database to exist on the read server too. Where it does not yet, create it on the write server and run `phema:setup --database=name::write`.
 
