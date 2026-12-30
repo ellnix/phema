@@ -162,8 +162,10 @@ foreach (MySql::variants() as $variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
             $a->statement('create table p (id int primary key)');
             $a->statement('create table c (id int, spot point not null, key k (id))');
+            $a->statement('create table parted (id int)');
             $b->statement('create table p (id int primary key)');
-            $b->statement('create table c (id int, spot point not null, key k (id desc), constraint f foreign key (id) references p (id)) ');
+            $srid = $b->isMaria() ? 'ref_system_id=4326' : 'srid 4326';
+            $b->statement("create table c (id int, spot point {$srid} not null, key k (id desc), constraint f foreign key (id) references p (id))");
             $b->statement('create table parted (id int) partition by hash (id) partitions 2');
 
             $shouting = strtoupper($a->getDatabaseName());
@@ -175,7 +177,8 @@ foreach (MySql::variants() as $variant) {
                 $a->statement("create function `{$shouting}`.answer() returns int deterministic return 1");
 
                 expect(Printed::problems(MySql::translate($a)))->toBe([])
-                    ->and(MySql::read($a)->tables[0]->foreignKeys)->toBe([]);
+                    ->and(MySql::read($a)->tables[0]->foreignKeys)->toBe([])
+                    ->and(MySql::read($a)->tables[0]->columns[1]->srid)->toBeNull();
             } finally {
                 $a->statement("drop database `{$shouting}`");
             }
