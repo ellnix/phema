@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Phema\Read;
 
+use Phema\SqlText;
+
 /**
  * What only the text of a CREATE TABLE statement tells.
  *
@@ -14,17 +16,6 @@ namespace Phema\Read;
  */
 final class SqliteDefinition
 {
-    // Possessive throughout: a long literal or comment would otherwise exhaust PCRE's stack.
-    private const string TOKENS = <<<'REGEX'
-    ~(?<space>\s++|--[^\n]*+|/\*(?:[^*]++|\*(?!/))*+(?:\*/|$))
-    |(?<blob>[xX]'[^']*+')
-    |(?<string>'(?:[^']++|'')*+')
-    |(?<quoted>"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`|\[[^\]]*+\])
-    |(?<number>0[xX][0-9a-fA-F_]++|(?:\d[\d_]*+(?:\.[\d_]*+)?|\.\d[\d_]*+)(?:[eE][+-]?\d[\d_]*+)?)
-    |(?<word>[A-Za-z_\x80-\xff][A-Za-z0-9_$\x80-\xff]*+)
-    |(?<punct>.)~sx
-    REGEX;
-
     /** @var list<Column> In the order of the column definitions. */
     public array $columns = [];
 
@@ -58,33 +49,28 @@ final class SqliteDefinition
      */
     private function columnList(string $sql): array
     {
-        preg_match_all(self::TOKENS, $sql, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL);
         $stack = [[]];
         $opened = [];
 
-        foreach ($matches as $match) {
-            foreach (['blob', 'string', 'quoted', 'number', 'word', 'punct'] as $kind) {
-                [$text, $offset] = $match[$kind];
+        foreach (SqlText::tokens($sql, 'sqlite') as ['kind' => $kind, 'text' => $text, 'offset' => $offset]) {
+            if ($kind === 'space' || $kind === 'comment') {
+                continue;
+            }
 
-                if ($text === null) {
-                    continue;
+            if ($kind === 'punct' && $text === '(') {
+                $stack[] = [];
+                $opened[] = $offset + 1;
+            } elseif ($kind === 'punct' && $text === ')' && $opened !== []) {
+                $children = array_pop($stack);
+                $start = array_pop($opened);
+
+                if ($opened === []) {
+                    return $children;
                 }
 
-                if ($kind === 'punct' && $text === '(') {
-                    $stack[] = [];
-                    $opened[] = $offset + 1;
-                } elseif ($kind === 'punct' && $text === ')' && $opened !== []) {
-                    $children = array_pop($stack);
-                    $start = array_pop($opened);
-
-                    if ($opened === []) {
-                        return $children;
-                    }
-
-                    $stack[count($stack) - 1][] = new SqliteToken('group', substr($sql, $start, $offset - $start), $children);
-                } else {
-                    $stack[count($stack) - 1][] = new SqliteToken($kind, $text);
-                }
+                $stack[count($stack) - 1][] = new SqliteToken('group', substr($sql, $start, $offset - $start), $children);
+            } else {
+                $stack[count($stack) - 1][] = new SqliteToken($kind, $text);
             }
         }
 

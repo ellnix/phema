@@ -6,10 +6,12 @@ namespace Phema\Load;
 
 use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Grammar;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\ForeignKeyDefinition;
 use PDO;
 use Phema\PdoParser;
+use Phema\SqlText;
 use RuntimeException;
 use Throwable;
 
@@ -47,6 +49,7 @@ final class LoadBlueprint extends Blueprint
     {
         try {
             $this->escapeMySqlStrings();
+            $this->encloseDefaults();
 
             $this->send($this->toSql());
         } catch (Throwable $exception) {
@@ -68,6 +71,7 @@ final class LoadBlueprint extends Blueprint
         $unprepared = array_map(fn (string $sql): bool => PdoParser::misreads($this->connection, $sql), $statements);
 
         $this->refuseUnquotedEnumNames();
+        $this->refuseWhatLeavesItsPlace();
 
         if (in_array(true, $unprepared, true) || $this->emulatesPrepares()) {
             $this->refuseWhatEndsAStatement();
@@ -83,7 +87,8 @@ final class LoadBlueprint extends Blueprint
     }
 
     /**
-     * SQLite runs the first statement of a prepared text and drops the rest.
+     * Whether PDO puts the values in itself and sends the text as one query,
+     * which also runs whatever follows a ";". SQLite's driver has no such mode.
      */
     private function emulatesPrepares(): bool
     {
@@ -93,23 +98,80 @@ final class LoadBlueprint extends Blueprint
 
     private function refuseWhatEndsAStatement(): void
     {
-        $remedy = 'It can be loaded on PHP 8.4 or later without emulated prepares.';
-        $table = [$this->engine, $this->charset, $this->collation];
+        $remedy = PHP_VERSION_ID < 80400
+            ? 'It can be loaded on PHP 8.4 or later without emulated prepares.'
+            : 'It can be loaded without emulated prepares.';
 
-        foreach ([...$this->getAddedColumns(), ...$this->getCommands()] as $definition) {
-            $name = $definition->get('name');
-            $name = is_string($name) ? $name : '';
-
-            foreach ($this->copied($definition->getAttributes()) as $sql) {
-                if (str_contains($sql, ';')) {
-                    throw new RuntimeException("[{$name}] has an expression with \";\", which could run as a statement of its own. {$remedy}");
-                }
+        foreach ($this->copied() as [$where, $sql]) {
+            if (str_contains($sql, ';')) {
+                throw new RuntimeException("{$where} has a \";\", which could run as a statement of its own. {$remedy}");
             }
         }
+    }
 
-        foreach ($table as $sql) {
-            if (str_contains((string) $sql, ';')) {
-                throw new RuntimeException("The table's engine, charset or collation has a \";\". {$remedy}");
+    /**
+     * The grammar writes a default bare, where "lower('x') check (1 = 0)" would
+     * constrain the column. In parentheses it can only be a value. One that
+     * does not stay in its place is left as it is, to be refused.
+     */
+    private function encloseDefaults(): void
+    {
+        $driver = $this->connection->getDriverName();
+
+        foreach ($this->getAddedColumns() as $column) {
+            $default = $column->get('default');
+
+            if (! $default instanceof Expression) {
+                continue;
+            }
+
+            $sql = (string) $default->getValue($this->grammar);
+
+            if (SqlText::refusal($sql, $driver) === null && ! SqlText::isBareDefault($sql, $driver)) {
+                $column->set('default', $this->enclosed($sql));
+            }
+        }
+    }
+
+    private function enclosed(string $sql): Expression
+    {
+        return new class("({$sql})") implements Expression
+        {
+            public function __construct(private readonly string $sql) {}
+
+            public function getValue(Grammar $grammar): string
+            {
+                return $this->sql;
+            }
+        };
+    }
+
+    /**
+     * Expressions, and whatever else the grammar writes as it is, must stay in
+     * the place they are written to: the target may read them differently from
+     * the database they come from. This needs no ";" to matter, since a string
+     * that ends early lets the rest close the column list and comment out what
+     * follows.
+     */
+    private function refuseWhatLeavesItsPlace(): void
+    {
+        $driver = $this->connection->getDriverName();
+
+        foreach ($this->copied() as [$where, $sql, $kind]) {
+            $reason = match ($kind) {
+                'expression' => SqlText::refusal($sql, $driver),
+                'name' => SqlText::isName($sql) ? null : 'is not a plain name',
+                'number' => is_numeric($sql) ? null : 'is not a number',
+                // Laravel's own for a vector index, or a plain name.
+                'operator' => SqlText::isName($sql) || preg_match('/^M=\d+ DISTANCE=(?:cosine|euclidean)$/D', $sql) === 1
+                    ? null : 'is not an operator class',
+                'update' => preg_match('/^current_timestamp(?:\(\d*\))?$/iD', $sql) === 1 ? null : 'is not CURRENT_TIMESTAMP',
+                'value' => SqlText::quotes($sql, $driver) ? null : 'does not stay between the quotes Laravel puts around it',
+                'action' => in_array(strtolower($sql), ['cascade', 'restrict', 'set null', 'set default', 'no action'], true) ? null : 'is not a foreign key action',
+            };
+
+            if ($reason !== null) {
+                throw new RuntimeException("{$where} {$reason}, so this database could read it differently from the one it was dumped from.");
             }
         }
     }
@@ -133,26 +195,59 @@ final class LoadBlueprint extends Blueprint
     }
 
     /**
-     * What the grammar copies into the SQL as it is: expressions, and the few
-     * names it does not quote safely.
+     * What the grammar writes into the SQL as it is: expressions, the names and
+     * numbers it does not quote and the values of an enum. Foreign keys that
+     * wait for the other tables are included.
      *
-     * @param  array<array-key, mixed>  $attributes
-     * @return list<string>
+     * @return list<array{string, string, 'expression'|'name'|'number'|'operator'|'update'|'value'|'action'}> What it is, the text and how it is written.
      */
-    private function copied(array $attributes): array
+    private function copied(): array
     {
         $copied = [];
 
-        foreach ($attributes as $key => $value) {
-            foreach (is_array($value) ? $value : [$value] as $part) {
-                if ($part instanceof Expression) {
-                    $part = $part->getValue($this->grammar);
-                } elseif (! in_array($key, ['storedAs', 'virtualAs', 'collation', 'charset', 'algorithm', 'language', 'operatorClass', 'onDelete', 'onUpdate'], true)) {
-                    continue;
-                }
+        foreach (['engine' => $this->engine, 'charset' => $this->charset, 'collation' => $this->collation] as $option => $value) {
+            if ($value !== null) {
+                $copied[] = ["The table's {$option}", $value, 'name'];
+            }
+        }
 
-                if (is_string($part)) {
-                    $copied[] = $part;
+        $foreignKeys = array_column(array_filter(self::$deferred, fn (array $deferred): bool => $deferred[1] === $this->getTable()), 2);
+
+        foreach ([...$this->getAddedColumns(), ...$this->getCommands(), ...$foreignKeys] as $definition) {
+            $name = $definition->get('name');
+            $name = $name !== null && is_string($name) ? $name : (is_string($index = $definition->get('index')) ? $index : '');
+            $type = $definition->get('type');
+
+            foreach ($definition->getAttributes() as $key => $value) {
+                $key = (string) $key;
+
+                foreach (is_array($value) ? $value : [$value] as $part) {
+                    $expression = $part instanceof Expression;
+
+                    if ($expression) {
+                        $part = $part->getValue($this->grammar);
+                    }
+
+                    if (! is_string($part) && ! $expression) {
+                        continue;
+                    }
+
+                    $kind = match (true) {
+                        // A foreign key's is an action, a column's the time of the change.
+                        $key === 'onUpdate' => $definition instanceof ForeignKeyDefinition ? 'action' : 'update',
+                        $key === 'onDelete' => 'action',
+                        $expression => 'expression',
+                        in_array($key, ['storedAs', 'virtualAs', 'storedAsJson', 'virtualAsJson', 'generatedAs', 'definition'], true) => 'expression',
+                        in_array($key, ['collation', 'charset', 'algorithm', 'language', 'subtype', 'lock'], true) => 'name',
+                        in_array($key, ['length', 'precision', 'total', 'places', 'srid', 'dimensions'], true) => 'number',
+                        $key === 'operatorClass' => 'operator',
+                        $key === 'allowed' && ($type === 'enum' || $type === 'set') => 'value',
+                        default => null,
+                    };
+
+                    if ($kind !== null && $part !== '') {
+                        $copied[] = ["[{$name}] ({$key})", (string) $part, $kind];
+                    }
                 }
             }
         }

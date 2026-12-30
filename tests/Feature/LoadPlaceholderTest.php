@@ -158,7 +158,8 @@ foreach ($plan->run as $engine) {
             $connection = DB::connection($database->connection);
 
             if ($refused) {
-                expect($failure)->toContain('table [t]', '[c]', 'PHP 8.4')
+                // PHP 8.4 is only the answer where an older one is why it was sent unprepared.
+                expect($failure)->toContain('table [t]', '[c]', PHP_VERSION_ID < 80400 ? 'PHP 8.4' : 'emulated prepares')
                     ->and($connection->getSchemaBuilder()->hasTable('t'))->toBeFalse();
 
                 return;

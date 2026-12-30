@@ -16,8 +16,11 @@ final class SessionSettings
 {
     private const array MYSQL_VARIABLES = ['character_set_client', 'character_set_results', 'collation_connection'];
 
-    /** Laravel only doubles the quotes in a string, so a backslash has to be an ordinary character. */
-    private const array POSTGRES_LOADING = ['standard_conforming_strings' => 'on'];
+    /**
+     * Laravel only doubles the quotes in a string, so a backslash has to be an ordinary character, and
+     * the file is UTF-8, as is what decides where a string in it ends.
+     */
+    private const array POSTGRES_LOADING = ['standard_conforming_strings' => 'on', 'client_encoding' => 'UTF8'];
 
     /**
      * @template T
