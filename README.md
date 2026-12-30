@@ -50,6 +50,7 @@ The file is deterministic: the same structure, migrations and settings give the 
 
 > [!WARNING]
 > `schema.php` is PHP that runs when you load it. Trust it, and review it, like a migration.
+> A load [checks the SQL expressions](#a-load-refuses-an-expression) that a dump copies from a database. That does not make a file from an untrusted source safe: it can run any PHP.
 >
 > Column defaults and table and column comments are copied as they are, including any secrets in them.
 
@@ -316,7 +317,17 @@ Loading needs the privileges your migrations need.
 - MySQL: with `sql_generate_invisible_primary_key` on, the server adds a key to each loaded table that has none.
 - PostgreSQL: a load runs in one transaction and locks every table it creates. With default settings, a schema of well over a thousand tables needs a higher `max_locks_per_transaction`.
 - PostGIS on Laravel 12: `phema:setup:fresh --drop-views` fails on the views of the extension, and nothing is dropped. Leave out `--drop-views`.
-<!-- To add before release: which expressions and enum column names a load refuses (#34). -->
+
+### A load refuses an expression
+
+The defaults and generated columns in the file hold SQL that was copied from a database. If that database belongs to someone who can write anything into it, the SQL must not do more than its place allows. So a load refuses a table, before creating anything of it, when an expression in it (a default, `storedAs()` or `virtualAs()`) could be read differently by the target database and reach beyond its place. The message names the table and the column. Ordinary expressions are not affected, and `phema:dump` already reports an expression that its own database would refuse.
+
+Also refused:
+
+- with `PDO::ATTR_EMULATE_PREPARES` on, an expression that contains `;`, even inside a string (MySQL, MariaDB, PostgreSQL)
+- before PHP 8.4, also without it, an expression that contains `;` in a statement that contains `?` or `:` (MySQL, MariaDB, PostgreSQL)
+- an enum column whose name has a double quote, on PostgreSQL and SQLite
+- before PHP 8.4, a table prefix with `?` or `:`, on MySQL and MariaDB. `phema:dump` refuses it too
 
 ## When a setup is refused
 
@@ -331,7 +342,7 @@ Loading needs the privileges your migrations need.
 - the SQLite database is in use by an open transaction, or by anyone while it is in WAL mode. It may wait a minute before it says so, so stop other processes that use the file first. A database in WAL mode is put back into WAL mode afterwards
 - `--drop-types` is given for another engine than PostgreSQL
 - `DB::prohibitDestructiveCommands()` is on
-- the load would be refused anyway: under the `NO_BACKSLASH_ESCAPES` SQL mode of MySQL and MariaDB, where defaults and comments would be damaged, or on PostgreSQL without a current schema
+- the load would be refused anyway: under the `NO_BACKSLASH_ESCAPES` SQL mode of MySQL and MariaDB, where defaults and comments would be damaged, on PostgreSQL without a current schema, or with a [refused table prefix](#a-load-refuses-an-expression)
 
 `phema:setup` shares the rules about reaching one server: it refuses a list under `write`, several hosts, and a `::read` connection that is configured differently from the write server. Several `read` servers beside one `write` server are fine. On Laravel 12, `phema:setup` then needs the database to exist on the read server too. Where it does not yet, create it on the write server and run `phema:setup --database=name::write`.
 
