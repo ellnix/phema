@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
+use Phema\Load\LoadBlueprint;
 use Phema\Model\Problem;
 use Phema\Model\Table;
 use Phema\Tests\Support\Engines;
@@ -36,6 +37,8 @@ function postgresRebuild(string $sql): array
     $source = Postgres::table(Postgres::connection($a), 't');
     $types = new PostgresTypes;
 
+    // As the loader creates tables: Laravel's own way changes a "?" after a backslash before PHP 8.4.
+    app()->bind(Blueprint::class, LoadBlueprint::class);
     Postgres::connection($b)->getSchemaBuilder()->create('t', function (Blueprint $blueprint) use ($source, $types) {
         foreach ($source->columns as $column) {
             $chain = $types->column($column, $source);
