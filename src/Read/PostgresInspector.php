@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace Phema\Read;
 
+use Closure;
 use Illuminate\Database\Connection;
-use JsonException;
 use Phema\Model\Index;
 use Phema\Model\Problem;
+use Phema\SessionSettings;
 use RuntimeException;
 
 /**
@@ -27,7 +28,7 @@ use RuntimeException;
  * @phpstan-type IndexRow object{table: string, name: string, method: string, method_extension: ?string,
  *     unique: bool, primary: bool, exclusion: bool, valid: bool, predicate: bool, expression: ?string,
  *     keys: int, attributes: int, nulls_not_distinct: bool, options: bool, deferrable: ?bool, deferred: ?bool,
- *     period: ?bool, column: ?string, typname: ?string, type_extension: ?string, opclass: ?string,
+ *     column: ?string, typname: ?string, type_extension: ?string, opclass: ?string,
  *     opclass_default: ?bool, opclass_extension: ?string, direction: ?int, own_collation: bool,
  *     column_options: bool}
  */
@@ -45,12 +46,6 @@ final class PostgresInspector implements Inspector
 
     /** The extensions the loader creates from the column types of a table. */
     private const array LOADED_EXTENSIONS = ['postgis', 'vector'];
-
-    /** How expressions are written: as pg_dump pins it, so that no server or role setting changes the file. */
-    private const string SETTINGS = "set_config('datestyle', 'ISO', true), set_config('intervalstyle', 'postgres', true), "
-        ."set_config('timezone', 'UTC', true), set_config('extra_float_digits', '3', true), "
-        ."set_config('standard_conforming_strings', 'on', true), set_config('quote_all_identifiers', 'off', true), "
-        ."set_config('bytea_output', 'hex', true)";
 
     /** Built-in objects, which every database has, have lower oids than this. */
     private const int FIRST_USER_OID = 16384;
@@ -96,25 +91,31 @@ final class PostgresInspector implements Inspector
 
     public function indexes(Connection $connection): array
     {
-        $problems = [];
+        return $this->reading($connection, function () use ($connection): array {
+            $problems = [];
 
-        return $this->readIndexes($connection, $this->columns($connection), $problems);
+            return $this->readIndexes($connection, $this->columns($connection), $problems);
+        });
     }
 
     public function columnFacts(Connection $connection): array
     {
-        $problems = [];
-        $columns = $this->columns($connection);
-        $enums = $this->constraints($connection, $columns, $problems)['enums'];
+        return $this->reading($connection, function () use ($connection): array {
+            $problems = [];
+            $columns = $this->columns($connection);
+            $enums = $this->constraints($connection, $columns, $problems)['enums'];
 
-        return $this->readColumns($connection, $columns, $enums, $problems);
+            return $this->readColumns($connection, $columns, $enums, $problems);
+        });
     }
 
     public function foreignKeyFacts(Connection $connection): array
     {
-        $problems = [];
+        return $this->reading($connection, function () use ($connection): array {
+            $problems = [];
 
-        return $this->constraints($connection, $this->columns($connection), $problems)['foreignKeys'];
+            return $this->constraints($connection, $this->columns($connection), $problems)['foreignKeys'];
+        });
     }
 
     /**
@@ -127,16 +128,18 @@ final class PostgresInspector implements Inspector
 
     public function problems(Connection $connection): array
     {
-        $problems = [];
-        $columns = $this->columns($connection);
-        $enums = $this->constraints($connection, $columns, $problems)['enums'];
+        return $this->reading($connection, function () use ($connection): array {
+            $problems = [];
+            $columns = $this->columns($connection);
+            $enums = $this->constraints($connection, $columns, $problems)['enums'];
 
-        $this->readColumns($connection, $columns, $enums, $problems);
-        $this->readIndexes($connection, $columns, $problems);
-        $this->tableProblems($connection, $problems);
-        $this->attachmentProblems($connection, $problems);
+            $this->readColumns($connection, $columns, $enums, $problems);
+            $this->readIndexes($connection, $columns, $problems);
+            $this->tableProblems($connection, $problems);
+            $this->attachmentProblems($connection, $problems);
 
-        return [...array_values($problems), ...$this->objectProblems($connection)];
+            return [...array_values($problems), ...$this->objectProblems($connection)];
+        });
     }
 
     /**
@@ -597,7 +600,14 @@ final class PostgresInspector implements Inspector
                     break;
                 case 'p':
                 case 'u':
-                    // Read with their indexes.
+                    // Read with their indexes, except this form, whose index is that of an exclusion constraint.
+                    if ($row->period) {
+                        $row->type === 'p'
+                            ? $this->add($problems, 'primary', null, $table, 'is declared WITHOUT OVERLAPS')
+                            : $problem('index', 'is declared WITHOUT OVERLAPS');
+                    }
+
+                    break;
                 case 't':
                     // Reported as a trigger.
                     break;
@@ -658,7 +668,6 @@ final class PostgresInspector implements Inspector
                 pg_get_expr(i.indexprs, i.indrelid) as expression, i.indnkeyatts as keys, i.indnatts as attributes,
                 coalesce(to_jsonb(i) ->> 'indnullsnotdistinct', 'false') = 'true' as nulls_not_distinct,
                 ic.reloptions is not null as options, c.condeferrable as deferrable, c.condeferred as deferred,
-                coalesce(to_jsonb(c) ->> 'conperiod', 'false') = 'true' as period,
                 a.attname as "column", y.typname,
                 (select x.extname from pg_depend d join pg_extension x on x.oid = d.refobjid
                     where d.classid = 'pg_type'::regclass and d.objid = y.oid and d.deptype = 'e'
@@ -752,10 +761,6 @@ final class PostgresInspector implements Inspector
 
         if ($first->options) {
             $reasons[] = 'has storage parameters';
-        }
-
-        if ($first->period === true) {
-            $reasons[] = 'is declared WITHOUT OVERLAPS';
         }
 
         $vector = $method === 'hnsw' && ! $first->unique && count($keys) === 1 && $first->typname === 'vector'
@@ -1083,35 +1088,37 @@ final class PostgresInspector implements Inspector
     }
 
     /**
-     * pg_get_expr() and format_type() write things the way the session is set,
-     * so every query runs with the settings pg_dump pins, in a transaction that
-     * is rolled back to restore the caller's. Rows travel as JSON, which keeps
-     * numbers and booleans whatever the connection's PDO options say.
+     * Under the settings that pg_dump pins too: pg_get_expr() and
+     * format_type() write things the way the session is set.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $read
+     * @return T
+     */
+    private function reading(Connection $connection, Closure $read): mixed
+    {
+        return SessionSettings::reading($connection, function () use ($connection, $read): mixed {
+            // Without a current schema every query would quietly find nothing.
+            if ($connection->scalar('select current_schema()', [], false) === null) {
+                throw new RuntimeException('PostgreSQL has no current schema; check the search_path of the connection.');
+            }
+
+            return $read();
+        });
+    }
+
+    /**
+     * Rows travel as JSON, which keeps numbers and booleans whatever the
+     * connection's PDO options say.
      *
      * @return list<mixed>
      */
     private function select(Connection $connection, string $sql): array
     {
-        $connection->beginTransaction();
+        /** @var list<object{result: string}> $rows */
+        $rows = $connection->selectFromWriteConnection("select to_jsonb(q)::text as result from ({$sql}) q");
 
-        try {
-            $session = $connection->selectFromWriteConnection('select current_schema() is not null as found, '.self::SETTINGS);
-
-            // Without a current schema every query would quietly find nothing.
-            if (! (bool) data_get($session, '0.found')) {
-                throw new RuntimeException('PostgreSQL has no current schema; check the search_path of the connection.');
-            }
-
-            /** @var list<object{result: string}> $rows */
-            $rows = $connection->selectFromWriteConnection("select to_jsonb(q)::text as result from ({$sql}) q");
-        } finally {
-            $connection->rollBack();
-        }
-
-        try {
-            return array_map(fn (object $row): mixed => json_decode($row->result, flags: JSON_THROW_ON_ERROR), $rows);
-        } catch (JsonException $exception) {
-            throw new RuntimeException('PostgreSQL sent text that is not UTF-8: set the connection\'s "charset" (client_encoding) to utf8.', previous: $exception);
-        }
+        return array_map(fn (object $row): mixed => json_decode($row->result, flags: JSON_THROW_ON_ERROR), $rows);
     }
 }

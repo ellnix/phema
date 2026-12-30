@@ -9,11 +9,13 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Grammar;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use PDO;
 use Phema\Model\Column;
 use Phema\Model\Table;
 use Phema\Read\PostgresInspector;
 use Phema\Translate\Call;
 use Phema\Translate\Raw;
+use RuntimeException;
 
 /**
  * Reads single tables the way the schema reader does, and runs type map chains.
@@ -48,6 +50,32 @@ final class Postgres
     public static function version(): int
     {
         return (int) self::database('select 1')->serverVersion();
+    }
+
+    /**
+     * The major version while tests are still being registered, when there is no application yet.
+     */
+    public static function runningVersion(): int
+    {
+        $config = Engines::connectionConfig('pgsql', 'postgres');
+        $pdo = new PDO(
+            sprintf('pgsql:host=%s;port=%d;dbname=postgres', self::setting($config, 'host'), self::setting($config, 'port')),
+            self::setting($config, 'username'),
+            self::setting($config, 'password'),
+        );
+        $version = $pdo->getAttribute(PDO::ATTR_SERVER_VERSION);
+
+        return is_string($version) ? (int) $version : throw new RuntimeException('The server tells no version.');
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    private static function setting(array $config, string $key): string
+    {
+        $value = $config[$key] ?? null;
+
+        return is_string($value) || is_int($value) ? (string) $value : throw new RuntimeException("The connection has no {$key}.");
     }
 
     public static function connectionNamed(string $name): Connection

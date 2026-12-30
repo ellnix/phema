@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Schema;
 use Phema\Dump\SchemaFile;
 use Phema\Load\Loader;
 use Phema\Read\PostgresInspector;
+use Phema\SessionSettings;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\Postgres;
 use Phema\Tests\Support\RoundTrip;
@@ -102,6 +103,13 @@ it('writes PostGIS types alike when the extension has a schema of its own', func
         ->and($result['files'][1])->toBe($result['files'][0]);
 });
 
+it('leaves pg_catalog out when the search path names it', function () {
+    $result = RoundTrip::of('pgsql', 'create table t (a integer)', ['search_path' => 'public,pg_catalog']);
+
+    expect($result['files'][0])->toContain("->integer('a')");
+    postgresExpectSame($result);
+});
+
 it('never mixes tables of the same name from two schemas', function () {
     $ddl = 'create table t (mine integer); create schema other; create table other.t (theirs text, id serial primary key)';
     $result = RoundTrip::of('pgsql', $ddl);
@@ -136,6 +144,46 @@ it('round-trips what newer servers add', function () {
     postgresExpectSame($result);
 });
 
+it('writes and loads UTF-8 over a connection that speaks latin1', function () {
+    $result = RoundTrip::of('pgsql', function (string $connection): void {
+        // The DDL is UTF-8 while the connection speaks latin1, like the config of the application. The
+        // server converts a whole query string at once, so the encoding changes in calls of their own.
+        $pdo = Postgres::connectionNamed($connection)->getPdo();
+        $pdo->exec("set client_encoding = 'UTF8'");
+        $pdo->exec('create table "Zürich" ("größe" integer, name text default \'Łódź\');'
+            .' comment on table "Zürich" is \'é — 東京\';'
+            .' comment on column "Zürich"."größe" is \'ö\'');
+        $pdo->exec("set client_encoding = 'LATIN1'");
+    }, ['charset' => 'latin1']);
+
+    expect($result['files'][0])->toContain('Zürich', 'größe', 'Łódź', 'é — 東京')
+        ->and(mb_check_encoding($result['files'][0], 'UTF-8'))->toBeTrue();
+    postgresExpectSame($result);
+});
+
+it('gives the connection its own settings back, also after an error', function () {
+    $database = Postgres::database('select 1');
+    $connection = Postgres::connection($database);
+    $connection->statement("set client_encoding = 'LATIN1'");
+    $connection->statement('set quote_all_identifiers = on');
+    $settings = fn (): array => [$connection->scalar('show client_encoding'), $connection->scalar('show quote_all_identifiers')];
+
+    SessionSettings::reading($connection, fn () => expect($settings())->toBe(['UTF8', 'off']));
+    expect($settings())->toBe(['LATIN1', 'on']);
+
+    expect(fn () => SessionSettings::loading($connection, fn () => throw new RuntimeException('halfway')))->toThrow(RuntimeException::class, 'halfway')
+        ->and($settings())->toBe(['LATIN1', 'on']);
+
+    // Inside a caller's transaction, which goes on.
+    $connection->transaction(function () use ($connection, $settings) {
+        SessionSettings::reading($connection, fn () => null);
+        expect($settings())->toBe(['LATIN1', 'on']);
+
+        rescue(fn () => SessionSettings::reading($connection, fn () => $connection->select('select nothing')), report: false);
+        expect($settings())->toBe(['LATIN1', 'on']);
+    });
+});
+
 it('writes the same file whatever the session and the database are set to', function () {
     $ddl = (string) file_get_contents(dirname(__DIR__).'/Fixtures/pgsql/literals.sql');
     $plain = RoundTrip::of('pgsql', $ddl);
@@ -147,6 +195,7 @@ it('writes the same file whatever the session and the database are set to', func
         foreach ([
             "datestyle = 'German'", "intervalstyle = 'sql_standard'", "timezone = 'Asia/Tokyo'", 'extra_float_digits = 0',
             'standard_conforming_strings = off', "bytea_output = 'escape'", "client_encoding = 'LATIN9'",
+            'quote_all_identifiers = on',
         ] as $setting) {
             $database->getPdo()->exec("alter database {$database->getDatabaseName()} set {$setting}");
         }

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 use Phema\Engines as Phema;
 use Phema\Model\Index;
@@ -305,11 +306,28 @@ it('reports what the model cannot hold', function (string $sql, array $keys) {
         ['check:t.two'],
     ],
     'exclusion' => ['create table t (a int, constraint e exclude using btree (a with =))', ['exclusion:t.e']],
+    'forced row-level security without enabled' => [
+        'create table t (a int); alter table t force row level security', ['option:t.row_level_security'],
+    ],
+    'collation of another schema' => [
+        "create schema other; create collation other.c (locale = 'C'); create table t (a text collate other.c)", ['column:t.a'],
+    ],
     'match full' => [
         'create table u (id int primary key); create table t (u int, constraint f foreign key (u) references u match full)',
         ['foreign:t.f'],
     ],
     // Indexes.
+    'an index that is not valid' => [
+        "create table t (a int); create index i on t (a); update pg_index set indisvalid = false where indexrelid = 'i'::regclass",
+        ['index:t.i'],
+    ],
+    'operator class options of an index column' => [
+        'create table t (a tsvector); create index i on t using gist (a tsvector_ops (siglen = 100))', ['index:t.i'],
+    ],
+    'statistics target of an index column' => [
+        "create table t (a text); create index i on t using gin (to_tsvector('english', a)); alter index i alter column 1 set statistics 10",
+        ['index:t.i'],
+    ],
     'partial index' => ['create table t (a int); create index i on t (a) where a > 0', ['index:t.i']],
     'expression index' => ['create table t (a text); create index i on t (lower(a))', ['index:t.i']],
     'descending index' => ['create table t (a int); create index i on t (a desc)', ['index:t.i']],
@@ -425,13 +443,74 @@ it('accepts expressions that loading can evaluate', function () {
         SQL))->toBe([]);
 });
 
-it('names the setting when the connection does not speak UTF-8', function () {
-    $database = Postgres::database('create table t ("ü" integer primary key, b text default \'ö\')');
-    config(["database.connections.{$database->connection}.charset" => 'latin1']);
-    DB::purge($database->connection);
+it('reports a sequence that is logged differently from its table', function () {
+    // Before PostgreSQL 15 a serial column of an unlogged table gets a logged sequence.
+    [$sql, $keys] = Postgres::version() >= 15
+        ? ['create table t (a serial); alter sequence t_a_seq set unlogged', ['option:t.a.sequence']]
+        : ['create unlogged table t (a serial)', ['option:t.a.sequence', 'option:t.persistence']];
 
-    (new PostgresInspector)->problems(Postgres::connection($database));
-})->throws(RuntimeException::class, 'client_encoding');
+    expect(postgresProblemKeys($sql))->toBe($keys);
+});
+
+$version = Postgres::runningVersion();
+
+if ($version >= 15) {
+    it('reports a key that sets only some columns when its target is deleted', function () {
+        expect(postgresProblemKeys(
+            'create table u (a int, b int, primary key (a, b));'
+            .' create table t (a int, b int, constraint f foreign key (a, b) references u on delete set null (a))',
+        ))->toBe(['foreign:t.f']);
+    });
+}
+
+if ($version >= 18) {
+    it('reports what PostgreSQL 18 adds to constraints', function (string $sql, array $keys) {
+        expect(postgresProblemKeys($sql))->toBe($keys);
+    })->with([
+        'a key that is not enforced' => [
+            'create table u (id int primary key); create table t (u int constraint f references u not enforced)',
+            ['foreign:t.f'],
+        ],
+        'a primary key WITHOUT OVERLAPS' => [
+            'create table t (a int4range, b int4range, primary key (a, b without overlaps))', ['primary:t'],
+        ],
+        'a unique constraint WITHOUT OVERLAPS' => [
+            'create table t (a int4range, b int4range, constraint u unique (a, b without overlaps))', ['index:t.u'],
+        ],
+        'NOT NULL that is not validated' => [
+            'create table t (a int); alter table t add constraint n not null a not valid', ['option:t.a.not_null'],
+        ],
+        'NOT NULL that is not inherited' => ['create table t (a int not null no inherit)', ['option:t.a.not_null']],
+    ]);
+}
+
+it('never reads a replica', function () {
+    $database = Postgres::database(<<<'SQL'
+        create table t (a integer default 1);
+        create index i on t (a) where a > 0;
+        create view v as select a from t;
+        SQL);
+    $replica = Postgres::database('select 1', 'b');
+    $inspector = new PostgresInspector;
+    $read = fn (Connection $connection): array => [
+        $inspector->indexes($connection), $inspector->columnFacts($connection),
+        $inspector->foreignKeyFacts($connection), $inspector->problems($connection),
+    ];
+    $expected = $read(Postgres::connection($database));
+    $config = config()->array("database.connections.{$database->connection}");
+    config(["database.connections.{$database->connection}" => [
+        ...$config,
+        'read' => ['database' => $replica->name],
+        'write' => ['database' => $database->name],
+    ]]);
+    Postgres::reconnect($database->connection);
+    $connection = Postgres::connection($database);
+
+    // The replica is empty, so anything read from it would be missing.
+    expect($connection->scalar("select to_regclass('public.t')"))->toBeNull()
+        ->and($read($connection))->toEqual($expected)
+        ->and($expected[3])->toHaveCount(2);
+});
 
 it('says why, once for each key', function () {
     $connection = Postgres::connection(Postgres::database('create table t (a int); create index i on t (a desc) where a > 0'));

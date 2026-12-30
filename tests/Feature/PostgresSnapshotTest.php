@@ -60,7 +60,12 @@ it('tells apart a source and a loaded database that differ', function (string $s
         'statistics target' => $pair('alter table t alter a set statistics 10'),
         'column attributes' => $pair('alter table t alter a set (n_distinct = 1)'),
         'an enum value' => [$t("a varchar(255) check (a in ('x'))"), $t("a varchar(255) check (a in ('y'))")],
+        'an array of another type' => [$t('a character varying[]'), $t('a text[]')],
         // Tables.
+        'access method' => [
+            'create access method heap2 type table handler heap_tableam_handler; create table t (a integer) using heap2',
+            'create access method heap2 type table handler heap_tableam_handler; create table t (a integer)',
+        ],
         'a table' => ['create table t (a integer); create table extra (a integer)', 'create table t (a integer)'],
         'table comment' => $pair("comment on table t is 'x'"),
         'storage parameters' => $pair('alter table t set (fillfactor = 50)'),

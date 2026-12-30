@@ -68,16 +68,24 @@ final class Snapshot
         ]);
 
         // What follows the last object, and the random key newer releases wrap a dump in.
-        $dump = (string) preg_replace('/^(?:--\n-- PostgreSQL database dump complete\n--|\\\\(?:un)?restrict .*|SET default_\w+ = .*)\n/m', '', $dump);
+        $dump = (string) preg_replace('/^(?:--\n-- PostgreSQL database dump complete\n--|\\\\(?:un)?restrict .*|SET default_tablespace = .*)\n/m', '', $dump);
         $chunks = preg_split('/^--\n-- (?:Data for )?Name: .*\n--\n/m', $dump) ?: [];
-        // What precedes the first object sets up the session.
-        array_shift($chunks);
+        $method = 'heap';
+        $statements = [];
 
-        // 2.3: the list of installed extensions, which a loaded database cannot share with its source.
-        $statements = array_values(array_filter(
-            array_map(trim(...), $chunks),
-            fn (string $chunk): bool => $chunk !== '' && preg_match('/^(?:CREATE|COMMENT ON) EXTENSION /', $chunk) !== 1,
-        ));
+        foreach ($chunks as $number => $chunk) {
+            // pg_dump sets the access method of the tables that follow, wherever it changes.
+            $next = preg_match_all('/^SET default_table_access_method = (\S+);$/m', $chunk, $matches) > 0 ? end($matches[1]) : $method;
+            $chunk = trim((string) preg_replace('/^SET default_table_access_method = .*$/m', '', $chunk));
+
+            // What precedes the first object sets up the session. 2.3: the list of installed extensions,
+            // which a loaded database cannot share with its source.
+            if ($number > 0 && $chunk !== '' && preg_match('/^(?:CREATE|COMMENT ON) EXTENSION /', $chunk) !== 1) {
+                $statements[] = str_starts_with($chunk, 'CREATE TABLE ') ? "{$chunk}\n-- access method {$method}" : $chunk;
+            }
+
+            $method = $next;
+        }
 
         if ($source) {
             $statements = self::pgsqlExpected($statements);
@@ -154,7 +162,7 @@ final class Snapshot
                     $line = (string) preg_replace("/^(    {$name} (?:timestamp|time)) (with(?:out)? time zone)/", '$1(6) $2', $line);
 
                     // 2.3: varchar without a length becomes text, and so does the cast of its default.
-                    if (preg_match("/^    ({$name}) character varying(?!\\()/", $line, $column) === 1) {
+                    if (preg_match("/^    ({$name}) character varying(?!\\(|\\[)/", $line, $column) === 1) {
                         $unlimited[$qualified][] = $column[1];
                         $line = str_replace('::character varying', '::text', (string) preg_replace('/ character varying/', ' text', $line, 1));
                     }
