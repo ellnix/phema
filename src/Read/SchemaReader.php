@@ -134,8 +134,11 @@ final class SchemaReader
     {
         // Laravel reads "a.b" as table "b" of schema "a", and puts names into its queries unescaped:
         // MySQL takes a backslash in one for an escape. The translator reports all of these.
+        // Before PHP 8.4, PDO takes a backslash in a PostgreSQL query for an escape too, loses track of the
+        // strings, and rewrites a "?" or ":name" in the table name, which then reads another table.
         return str_contains($table, '.') || str_contains($table, "'")
-            || (in_array($connection->getDriverName(), ['mysql', 'mariadb'], true) && str_contains($table, '\\'));
+            || (str_contains($table, '\\') && (in_array($connection->getDriverName(), ['mysql', 'mariadb'], true)
+                || ($connection->getDriverName() === 'pgsql' && strpbrk($table, '?:') !== false)));
     }
 
     /**
