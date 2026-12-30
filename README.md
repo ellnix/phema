@@ -222,6 +222,9 @@ The main cases:
 - column types without an exact builder method, such as `longblob`, `bit`, `money`, arrays, `numeric` without a precision, or `varchar(100)` on SQLite
 - foreign keys into another schema or to a table outside the prefix, and tables in other schemas of a PostgreSQL `search_path`
 - names that contain a dot or ` as `, which Laravel would read as two names
+- on PostgreSQL, a generated column that computes from a `varchar` without a length
+- on PostgreSQL, an expression with a `?` operator, which PDO takes for a parameter
+- on PostgreSQL, a default or generated column that uses a function of `postgis` or `vector`, unless the column has a type of that extension
 
 Phema reads only the connection's current database or schema and, with a table prefix, only the tables that carry it.
 
@@ -309,6 +312,8 @@ A user without `TRIGGER`, `EVENT` or `EXECUTE` does not see triggers, events or 
 A user with privileges on single tables gets a file with only those tables, also without a word.
 
 MariaDB also hides foreign keys from a user with neither `REFERENCES` nor `SHOW VIEW`. The dump then stops and says so.
+
+PostgreSQL shows the whole structure to every role, so a dump needs no privileges on your tables, only `USAGE` on the schema and `SELECT` on the `migrations` table.
 
 Loading needs the privileges your migrations need.
 
