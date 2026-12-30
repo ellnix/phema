@@ -278,13 +278,15 @@ Never preserved: auto-increment counters, the names of primary key, check and `N
 
 ## Database privileges
 
-MySQL and MariaDB do not show a user what the user has no privilege on, and Phema cannot report what it cannot see. Dump with a user that has these privileges on the database:
+MySQL and MariaDB show a user only what the user has privileges on, and Phema cannot report what it cannot see. Dump with a user that has these privileges on the database:
 
 ```sql
 GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, EXECUTE ON your_database.* TO 'your_user'@'%';
 ```
 
-A user without `REFERENCES` or `SHOW VIEW` cannot see all foreign keys; the dump then stops and says so. A user without `TRIGGER`, `EVENT` or `EXECUTE` does not see triggers, events or routines, and the dump leaves them out **without saying so**.
+A user without `TRIGGER`, `EVENT` or `EXECUTE` does not see triggers, events or routines, and the dump leaves them out **without saying so**.
+
+MariaDB also hides foreign keys from a user with neither `REFERENCES` nor `SHOW VIEW`. The dump then stops and says so.
 
 Loading needs the privileges your migrations need.
 
@@ -311,7 +313,7 @@ Loading needs the privileges your migrations need.
 
 The file is updated when a migration command ends. Only the default connection counts.
 
-If a migration, or the command that ran it, fails, the old file stays and a warning says so.
+If a migration, or the command that ran it, fails after changing the database, the old file stays and a warning says so.
 
 In these cases the file is left as it was **without a word**. Run `php artisan phema:dump` after them:
 
