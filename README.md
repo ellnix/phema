@@ -322,6 +322,8 @@ Loading needs the privileges your migrations need.
 
 The defaults and generated columns in the file hold SQL that was copied from a database. If that database belongs to someone who can write anything into it, the SQL must not do more than its place allows. So a load refuses a table, before creating anything of it, when an expression in it (a default, `storedAs()` or `virtualAs()`) could be read differently by the target database and reach beyond its place. The message names the table and the column. Ordinary expressions are not affected, and `phema:dump` already reports an expression that its own database would refuse.
 
+This check runs while the tables are being created. `phema:setup:fresh` has therefore already dropped the old tables when a load is refused, and on MySQL and MariaDB the tables created before the refused one stay. Only a refused table prefix is known before the wipe.
+
 Also refused:
 
 - with `PDO::ATTR_EMULATE_PREPARES` on, an expression that contains `;`, even inside a string (MySQL, MariaDB, PostgreSQL)
@@ -333,7 +335,7 @@ Also refused:
 
 `phema:setup:fresh` drops nothing when it cannot be sure that it will drop the right thing and be able to load afterwards. It refuses when:
 
-- the schema file is missing, is not valid PHP, does not return a Phema schema, or lists something else than migration names. Errors inside `definition()` only show during the load, after the wipe
+- the schema file is missing, is not valid PHP, does not return a Phema schema, or lists something else than migration names. Errors inside `definition()`, including a [refused expression](#a-load-refuses-an-expression) or enum column, only show during the load, after the wipe
 - the connection can reach more than one server: a list under `write`, or several hosts
 - a `::read` connection is configured differently from the write server
 - the load would go to another database or schema than the one that is wiped
