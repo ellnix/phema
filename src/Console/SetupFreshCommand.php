@@ -6,12 +6,16 @@ namespace Phema\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
+use Illuminate\Database\Console\Migrations\FreshCommand;
+use Illuminate\Database\Console\WipeCommand;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\QueryException;
 use Phema\Dump\SchemaFile;
 use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
+use Phema\PhemaSchema;
 use Phema\Read\ExtensionTables;
+use ReflectionProperty;
 use RuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -36,10 +40,23 @@ final class SetupFreshCommand extends Command
         ExtensionTables $extensionTables,
     ): int {
         // Everything that can be known to fail is checked before anything is dropped.
+        if ($this->isProhibited()) {
+            $this->components->warn('This command is prohibited from running in this environment.', OutputInterface::VERBOSITY_QUIET);
+
+            return self::FAILURE;
+        }
+
         try {
             $schema = $file->load();
         } catch (RuntimeException $error) {
             return $this->refuse($error->getMessage());
+        }
+
+        // Only the load would call it, when the tables are gone. It may hold anything.
+        $migrations = $schema->migrations();
+
+        if (array_filter($migrations, is_string(...)) !== $migrations) {
+            return $this->refuse('The migrations() of the schema file must return a list of names. Nothing was dropped.');
         }
 
         $name = $load->connectionName($this->option('database'));
@@ -88,6 +105,26 @@ final class SetupFreshCommand extends Command
             return $this->refuse("{$claim} Nothing was dropped.");
         }
 
+        $status = self::FAILURE;
+
+        try {
+            $status = $this->wipeAndLoad($load, $databases, $extensionTables, $name, $schema);
+        } finally {
+            if ($status !== self::SUCCESS) {
+                $this->reportWhatIsLeft($databases, $extensionTables, $name);
+            }
+        }
+
+        return $status;
+    }
+
+    private function wipeAndLoad(
+        SchemaLoad $load,
+        DatabaseManager $databases,
+        ExtensionTables $extensionTables,
+        string $name,
+        PhemaSchema $schema,
+    ): int {
         $wiped = $this->call('db:wipe', array_filter([
             '--database' => $name,
             '--drop-views' => $this->option('drop-views'),
@@ -116,9 +153,45 @@ final class SetupFreshCommand extends Command
         return $this->loadAndMigrate($load, $name, $schema, true);
     }
 
+    /**
+     * A failure from here on has already cost the old tables, which no other message says.
+     */
+    private function reportWhatIsLeft(DatabaseManager $databases, ExtensionTables $extensionTables, string $name): void
+    {
+        try {
+            $tables = WipeTarget::of($databases, $name)->leftovers(false, $extensionTables);
+            $count = count($tables);
+            $left = $count === 0
+                ? 'It has no tables now.'
+                : "It has {$count} ".($count === 1 ? 'table' : 'tables').' now ['.implode(', ', array_slice($tables, 0, 5)).($count > 5 ? ', ...' : '').'].';
+        } catch (QueryException) {
+            $left = 'What it holds now could not be read.';
+        }
+
+        $this->components->error(OutputFormatter::escape(
+            "phema:setup:fresh failed after wiping the [{$name}] connection: what it held before may be gone. {$left} "
+            .'Fix the cause above before running it again.'
+        ), OutputInterface::VERBOSITY_QUIET);
+    }
+
+    /**
+     * What DB::prohibitDestructiveCommands() sets. db:wipe would say it too, but
+     * only after questions were asked and a missing database created.
+     */
+    private function isProhibited(): bool
+    {
+        foreach ([WipeCommand::class, FreshCommand::class] as $command) {
+            if ((new ReflectionProperty($command, 'prohibitedFromRunning'))->getValue() === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function refuse(string $reason): int
     {
-        $this->components->error(OutputFormatter::escape($reason));
+        $this->components->error(OutputFormatter::escape($reason), OutputInterface::VERBOSITY_QUIET);
 
         return self::FAILURE;
     }

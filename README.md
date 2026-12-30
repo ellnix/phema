@@ -18,16 +18,6 @@ Phema provides a `phema:dump` command that will generate a `database/schema.php`
 
 This schema file can then be used to quickly bootstrap a new database using the `phema:setup` command.
 
-## Setting up a database
-
-`phema:setup` loads the schema file and then runs `migrate`. It never drops anything, and stops if the database already has tables; `--force` loads anyway. Like `migrate`, it offers to create a missing database.
-
-`phema:setup:fresh` drops all tables first, as `migrate:fresh` does, with `--drop-views` and `--drop-types` (PostgreSQL only). It drops every table of the connection, including those without its prefix, on PostgreSQL in every schema of the `search_path` together with whatever depends on them, and on SQLite everything in the database file.
-
-Both take `--database`, ask for confirmation in production and take `--force` to skip the question. In `phema:setup`, that same `--force` also loads into a database that has tables. `DB::prohibitDestructiveCommands()` stops `phema:setup:fresh`.
-
-Neither loads Laravel's own `database/schema/*.sql` dump.
-
 Phema by default updates the `database/schema.php` file automatically when you run migrations or roll them back. To disable this behavior temporarily or permanently, see the configuration section.
 
 The update happens when a migration command ends, so in these cases the file is left as it was, without a word. Run `phema:dump` after them:
@@ -39,6 +29,18 @@ The update happens when a migration command ends, so in these cases the file is 
 - `migrate:fresh` emptied the database and then failed before any migration ran, for example on a `database/schema/*.sql` file that does not load
 
 One case does the opposite and writes the file. If a command of your own runs `migrate:refresh` with `$this->call()`, catches a failure between the rollback and the new migration run, and still succeeds, the emptied database is dumped: the file then describes an empty database. Fix the migration and migrate again, or restore the file from git.
+
+## Setting up a database
+
+`phema:setup` loads the schema file and then runs `migrate`. It never drops anything, and stops if the database already has tables; `--force` loads anyway. Like `migrate`, it offers to create a missing database.
+
+`phema:setup:fresh` drops all tables first, as `migrate:fresh` does, with `--drop-views` and `--drop-types` (PostgreSQL only). It drops every table of the connection, including those without its prefix, on PostgreSQL in every schema of the `search_path` together with whatever depends on them, and on SQLite everything in the database file.
+
+Before it drops anything it prints the server's answer about what will be dropped, also with `--quiet`. It refuses, without dropping, when it cannot be sure: the schema file is unusable, the load would go to another database or schema than the wipe, a relative SQLite path is run from outside the application, a SQLite database in WAL mode is in use, or `DB::prohibitDestructiveCommands()` is on. If the load fails after the wipe, the old tables are gone.
+
+Both take `--database`, ask for confirmation in production (when `APP_ENV` is exactly `production`) and take `--force` to skip the question. In `phema:setup`, that same `--force` also loads into a database that has tables.
+
+Neither loads Laravel's own `database/schema/*.sql` dump.
 
 ## Configuration
 

@@ -14,6 +14,7 @@ use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
 use Phema\Read\ExtensionTables;
+use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * What every command that loads the schema file has in common: the connection,
@@ -55,7 +56,8 @@ final readonly class SchemaLoad
 
             $this->loader->load($connection, $schema);
         } catch (DatabaseNotEmpty|LoadFailed $error) {
-            $components->error($error->getMessage());
+            // Shown with --quiet too.
+            $components->error($error->getMessage(), OutputInterface::VERBOSITY_QUIET);
 
             return false;
         }

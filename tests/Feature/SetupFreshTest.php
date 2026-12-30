@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Console\Migrations\FreshCommand;
+use Illuminate\Database\Console\WipeCommand;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\Artisan;
@@ -539,6 +541,133 @@ foreach (Engines::only('pgsql')->run as $engine) {
             expect($exit)->toBe(0)
                 ->and($output)->toContain('not [spatial_ref_sys]')
                 ->and($output)->toContain('every view there, but no materialized view');
+        });
+    });
+}
+
+foreach ($plan->run as $engine) {
+    test("{$engine}: phema:setup:fresh says after a failure what the wipe cost, also with --quiet", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a', ['prefix' => 'app_']);
+            SetupApp::precious($database);
+            config(['phema.schema_file' => $app->file('failing.php', <<<'PHP'
+                <?php
+
+                return new class extends Phema\PhemaSchema
+                {
+                    public function definition(): void
+                    {
+                        foreach (['twice', 'twice'] as $name) {
+                            Illuminate\Support\Facades\Schema::create($name, function ($table) {
+                                $table->increments('id');
+                            });
+                        }
+                    }
+
+                    public function migrations(): array
+                    {
+                        return [];
+                    }
+                };
+                PHP)]);
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection, '--quiet' => true]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('Phema could not load table')
+                ->toContain('failed after wiping')
+                ->toContain($database->engine === 'mysql' || $database->engine === 'mariadb' ? 'It has 1 table now [' : 'It has no tables now')
+                // The scope is shown however quiet the command is.
+                ->toContain('This will drop')
+                ->toContain('Tables Phema did not create are included, and those without the [app_] prefix.')
+                ->and($output)->not->toContain('Dropped all tables');
+        });
+    });
+
+    test("{$engine}: phema:setup:fresh in production creates no database before the question is answered", function () use ($engine, $question) {
+        SetupApp::run($engine, function (SetupApp $app) use ($question): void {
+            $database = $app->database();
+            DB::purge($database->connection);
+            Engines::dropDatabase($database->engine, $database->name);
+            SetupApp::production();
+
+            SetupApp::artisan('phema:setup:fresh', $database)
+                ->expectsConfirmation($question, 'no')
+                ->assertExitCode(1);
+
+            expect(fn () => SetupApp::schema($database)->getTables())->toThrow(Exception::class);
+        });
+    });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('a migrations() that cannot be recorded drops nothing', function (string $body, ?string $thrown) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($body, $thrown): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+            config(['phema.schema_file' => $app->file('bad.php', <<<PHP
+                <?php
+
+                return new class extends Phema\PhemaSchema
+                {
+                    public function definition(): void {}
+
+                    public function migrations(): array
+                    {
+                        {$body}
+                    }
+                };
+                PHP)]);
+            $run = fn (): int => Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+
+            if ($thrown === null) {
+                expect($run())->toBe(1)->and(Artisan::output())->toContain('must return a list of names');
+            } else {
+                expect($run)->toThrow(RuntimeException::class, $thrown);
+            }
+
+            expect(SetupApp::table($database, 'precious')->value('value'))->toBe('keep');
+        });
+    })->with([
+        'it throws' => ["throw new RuntimeException('Broken list.');", 'Broken list.'],
+        'it returns other than names' => ['return [1];', null],
+    ]);
+
+    test('a prohibited phema:setup:fresh shows no scope and creates no database', function (string $command) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($command): void {
+            $database = $app->database();
+            DB::purge($database->connection);
+            Engines::dropDatabase($database->engine, $database->name);
+
+            try {
+                $command::prohibit();
+                $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection, '--force' => true, '--quiet' => true]);
+                $output = Artisan::output();
+            } finally {
+                $command::prohibit(false);
+            }
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('prohibited')
+                ->and($output)->not->toContain('This will drop')
+                ->and(is_file(Engines::sqliteDatabasePath($database->name)))->toBeFalse();
+        });
+    })->with(['db:wipe' => [WipeCommand::class], 'migrate:fresh' => [FreshCommand::class]]);
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('phema:setup:fresh does not start a wipe without a current schema', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a', ['search_path' => 'phema_missing_schema']);
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('current_schema() is null')
+                ->and(str_contains($output, 'Dropped all tables'))->toBeFalse()
+                ->and(str_contains($output, 'failed after wiping'))->toBeFalse();
         });
     });
 }
