@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Phema\Load;
 
 use Illuminate\Contracts\Database\Query\Expression;
-use Illuminate\Database\Connection;
 use Illuminate\Database\Grammar;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\ColumnDefinition;
 use Illuminate\Database\Schema\ForeignKeyDefinition;
+use Illuminate\Database\Schema\Grammars\MySqlGrammar;
+use Illuminate\Support\Fluent;
+use LogicException;
 use PDO;
 use Phema\PdoParser;
 use Phema\SqlText;
@@ -21,15 +24,19 @@ use Throwable;
  */
 final class LoadBlueprint extends Blueprint
 {
-    /**
-     * Foreign keys wait until every table exists, except where SQLite requires
-     * them in the CREATE TABLE statement itself.
-     *
-     * @var list<array{Connection, string, ForeignKeyDefinition}>
-     */
-    private static array $deferred = [];
+    /** The commands whose clause a MySQL or MariaDB create statement can carry. */
+    private const array INDEX_COMMANDS = ['unique', 'index', 'fulltext', 'spatialindex', 'vectorindex'];
+
+    private static ?PendingKeys $pending = null;
+
+    /** @var list<ForeignKeyDefinition> */
+    private array $foreignKeys = [];
 
     /**
+     * Foreign keys wait until every table exists, except where SQLite requires
+     * them in the CREATE TABLE statement itself. MySQL and MariaDB may get them
+     * back into theirs, see build().
+     *
      * @param  string|list<string>  $columns
      */
     public function foreign($columns, $name = null): ForeignKeyDefinition
@@ -41,7 +48,7 @@ final class LoadBlueprint extends Blueprint
         }
 
         array_pop($this->commands);
-        self::$deferred[] = [$this->connection, $this->table, $foreign];
+        $this->foreignKeys[] = $foreign;
 
         return $foreign;
     }
@@ -52,10 +59,182 @@ final class LoadBlueprint extends Blueprint
             $this->escapeMySqlStrings();
             $this->encloseDefaults();
 
-            $this->send($this->toSql());
+            $statements = $this->toSql();
+            $keyed = null;
+
+            if ($this->creating() && in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true)) {
+                [$statements, $keyed] = $this->inOneStatement($statements);
+            }
+
+            $inline = $this->send($statements, $keyed);
+
+            foreach ($this->foreignKeys as $foreign) {
+                self::pending()->keys[] = new PendingKey($this->connection, $this->getTable(), $foreign, $inline);
+            }
         } catch (Throwable $exception) {
             throw LoadFailed::forTable($this->table, $this->connection->getDriverName(), $exception);
         }
+    }
+
+    /**
+     * MySQL and MariaDB rebuild a table's definition for every ALTER TABLE, so
+     * the indexes go into the create statement. So do the foreign keys where
+     * each has an index to use: otherwise the server makes one, and names and
+     * picks it by what is there at that moment.
+     *
+     * @param  array<mixed>  $statements  Laravel's, the create statement first.
+     * @return array{array<mixed>, ?string} The statements with the indexes folded in, and a create statement that also has the keys.
+     */
+    private function inOneStatement(array $statements): array
+    {
+        /** @var list<string> $statements */
+        $add = "alter table {$this->grammar->wrapTable($this)} add ";
+        $clauses = [];
+        $names = [];
+        $covering = $this->primaryColumns();
+
+        foreach ($this->commands as $command) {
+            $kind = strtolower($this->asString($command->get('name')));
+
+            // Those with an algorithm or a lock of their own stay the statements they are.
+            if (! in_array($kind, self::INDEX_COMMANDS, true) || $command->get('inplace') || $command->get('lock')) {
+                continue;
+            }
+
+            $method = 'compile'.ucfirst($kind);
+
+            if (! method_exists($this->grammar, $method)) {
+                continue;
+            }
+
+            $sql = $this->grammar->{$method}($this, $command);
+            $position = array_search($sql, $statements, true);
+
+            if (! is_string($sql) || $position === false || ! str_starts_with($sql, $add)) {
+                throw new LogicException('Phema does not know how this Laravel version writes an index.');
+            }
+
+            array_splice($statements, $position, 1);
+            $clauses[] = substr($sql, strlen($add));
+            $names[] = $this->asString($command->get('index'));
+
+            if ($kind === 'unique' || $kind === 'index') {
+                $covering[] = $this->plainColumns($command->get('columns'));
+            }
+        }
+
+        $primary = $this->primaryColumns() === [] ? [] : ['PRIMARY'];
+        self::pending()->indexes[$this->connection->getName() ?? ''][$this->getTable()] = [...$primary, ...$names];
+        $statements[0] = $this->withClauses($statements[0], $clauses);
+        $keys = [];
+
+        foreach ($this->foreignKeys as $foreign) {
+            // A table named with its database is not one the check after the load would find.
+            if (! $this->covers($covering, $this->plainColumns($foreign->get('columns')))
+                || $foreign->get('inplace') || $foreign->get('lock') || str_contains($this->getTable(), '.')) {
+                return [$statements, null];
+            }
+
+            $sql = $this->grammar->compileForeign($this, $foreign);
+
+            if (! str_starts_with($sql, $add)) {
+                throw new LogicException('Phema does not know how this Laravel version writes a foreign key.');
+            }
+
+            // Sent unprepared, the whole create would have to meet the rules for a ";".
+            if (PdoParser::misreads($this->connection, $sql)) {
+                return [$statements, null];
+            }
+
+            $keys[] = substr($sql, strlen($add));
+        }
+
+        return [$statements, $keys === [] ? null : $this->withClauses($statements[0], $keys)];
+    }
+
+    /**
+     * @param  list<list<string>>  $indexes  The columns of each.
+     * @param  list<string>  $columns
+     */
+    private function covers(array $indexes, array $columns): bool
+    {
+        foreach ($indexes as $index) {
+            if (array_slice($index, 0, count($columns)) === $columns) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  list<string>  $clauses
+     */
+    private function withClauses(string $create, array $clauses): string
+    {
+        if ($clauses === []) {
+            return $create;
+        }
+
+        // What Laravel writes after the closing parenthesis, taken from a table without columns.
+        $empty = new Blueprint($this->connection, $this->getTable());
+        [$empty->temporary, $empty->charset, $empty->collation, $empty->engine] = [$this->temporary, $this->charset, $this->collation, $this->engine];
+        $head = ($this->temporary ? 'create temporary' : 'create')." table {$this->grammar->wrapTable($this)} (";
+        $bare = $this->grammar instanceof MySqlGrammar ? $this->grammar->compileCreate($empty, new Fluent(['name' => 'create'])) : '';
+        $tail = str_starts_with($bare, "{$head})") ? substr($bare, strlen($head)) : null;
+
+        if ($tail === null || ! str_starts_with($create, $head) || ! str_ends_with($create, $tail)) {
+            throw new LogicException('Phema does not know how this Laravel version creates a table.');
+        }
+
+        return substr($create, 0, -strlen($tail)).', '.implode(', ', $clauses).$tail;
+    }
+
+    /**
+     * @return list<list<string>> The primary key's columns, or nothing.
+     */
+    private function primaryColumns(): array
+    {
+        foreach ($this->commands as $command) {
+            if ($command->get('name') === 'primary') {
+                return [$this->plainColumns($command->get('columns'))];
+            }
+        }
+
+        // Without a command, Laravel makes an auto increment column the primary key.
+        foreach ($this->getAddedColumns() as $column) {
+            if ($column->get('autoIncrement')) {
+                return [$this->plainColumns($column->get('name'))];
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * Column names, which MySQL and MariaDB compare without case. An expression
+     * ends the list: it is no column a foreign key could use.
+     *
+     * @return list<string>
+     */
+    private function plainColumns(mixed $columns): array
+    {
+        $names = [];
+
+        foreach (is_array($columns) ? $columns : [$columns] as $column) {
+            if (! is_string($column)) {
+                break;
+            }
+
+            $names[] = mb_strtolower($column);
+        }
+
+        return $names;
+    }
+
+    private function asString(mixed $value): string
+    {
+        return is_string($value) ? $value : '';
     }
 
     /**
@@ -65,10 +244,12 @@ final class LoadBlueprint extends Blueprint
      * copies expressions, so there those must not be able to end a statement.
      *
      * @param  array<mixed>  $statements  Compiled by Laravel's grammar.
+     * @param  ?string  $keyed  The first of them with the table's foreign keys in it.
+     * @return bool Whether that one made the table.
      */
-    private function send(array $statements): void
+    private function send(array $statements, ?string $keyed): bool
     {
-        /** @var list<literal-string> $statements */
+        /** @var list<string> $statements */
         $unprepared = array_map(fn (string $sql): bool => PdoParser::misreads($this->connection, $sql), $statements);
 
         $this->refuseUnquotedEnumNames();
@@ -80,10 +261,46 @@ final class LoadBlueprint extends Blueprint
 
         $this->ensureExtensionsExist();
 
-        foreach ($statements as $number => $statement) {
-            $unprepared[$number]
-                ? $this->connection->unprepared($statement)
-                : $this->connection->statement($statement);
+        $inline = $keyed !== null && $this->createUnchecked($keyed);
+
+        foreach ($inline ? array_slice($statements, 1) : $statements as $statement) {
+            $this->execute($statement);
+        }
+
+        return $inline;
+    }
+
+    private function execute(string $sql): void
+    {
+        /** @var literal-string $sql */
+        PdoParser::misreads($this->connection, $sql)
+            ? $this->connection->unprepared($sql)
+            : $this->connection->statement($sql);
+    }
+
+    /**
+     * With foreign_key_checks on, a key could only name a table that exists
+     * already. A statement the server refuses even so leaves nothing behind, and
+     * its keys are then added afterwards, where the server says what is wrong
+     * with them. A caller who has the checks off gets no keys in creates, and
+     * so none of the refusals that come with verifying them.
+     */
+    private function createUnchecked(string $sql): bool
+    {
+        if (in_array($this->connection->scalar('select @@session.foreign_key_checks', [], false), [0, '0'], true)) {
+            return false;
+        }
+
+        $this->connection->statement('set session foreign_key_checks = 0');
+
+        try {
+            $this->execute($sql);
+
+            return true;
+        } catch (QueryException) {
+            return false;
+        } finally {
+            $this->connection->statement('set session foreign_key_checks = 1');
         }
     }
 
@@ -213,9 +430,7 @@ final class LoadBlueprint extends Blueprint
             }
         }
 
-        $foreignKeys = array_column(array_filter(self::$deferred, fn (array $deferred): bool => $deferred[1] === $this->getTable()), 2);
-
-        foreach ([...$this->getAddedColumns(), ...$this->getCommands(), ...$foreignKeys] as $definition) {
+        foreach ([...$this->getAddedColumns(), ...$this->getCommands(), ...$this->foreignKeys] as $definition) {
             $name = $definition->get('name');
             $name = $name !== null && is_string($name) ? $name : (is_string($index = $definition->get('index')) ? $index : '');
             $type = $definition->get('type');
@@ -259,36 +474,70 @@ final class LoadBlueprint extends Blueprint
         return $copied;
     }
 
-    public static function buildDeferred(): void
+    /**
+     * Adds the keys that no create statement made, then checks those that one
+     * did make, which the server hardly looked at.
+     *
+     * @throws LoadFailed
+     */
+    public static function finishKeys(): void
     {
-        foreach (self::$deferred as [$connection, $table, $foreign]) {
-            $blueprint = new self($connection, $table);
-            $blueprint->commands = [$foreign];
-            $blueprint->build();
+        $pending = self::pending();
+
+        foreach ($pending->keys as $key) {
+            if (! $key->inline) {
+                self::addForeignKey($key);
+            }
         }
 
-        self::$deferred = [];
+        foreach ($pending->unchecked() as $connection) {
+            try {
+                $failures = (new MySqlKeyCheck($connection, $pending))->failures();
+            } catch (QueryException $exception) {
+                $failures = [$exception->getMessage()];
+            }
+
+            if ($failures !== []) {
+                throw LoadFailed::forForeignKeys($failures);
+            }
+        }
+
+        self::$pending = null;
+    }
+
+    public static function addForeignKey(PendingKey $key): void
+    {
+        $blueprint = new self($key->connection, $key->table);
+        $blueprint->commands = [$key->definition];
+        $blueprint->build();
+    }
+
+    public static function dropForeignKey(PendingKey $key): void
+    {
+        $blueprint = new self($key->connection, $key->table);
+        $blueprint->dropForeign($key->name());
+        $blueprint->build();
     }
 
     /**
      * Suspend an outer load while a nested definition runs.
-     *
-     * @return list<array{Connection, string, ForeignKeyDefinition}>
      */
-    public static function suspendDeferred(): array
+    public static function suspendPending(): PendingKeys
     {
-        $deferred = self::$deferred;
-        self::$deferred = [];
+        $pending = self::pending();
+        self::$pending = null;
 
-        return $deferred;
+        return $pending;
     }
 
-    /**
-     * @param  list<array{Connection, string, ForeignKeyDefinition}>  $deferred
-     */
-    public static function restoreDeferred(array $deferred): void
+    public static function restorePending(PendingKeys $pending): void
     {
-        self::$deferred = $deferred;
+        self::$pending = $pending;
+    }
+
+    private static function pending(): PendingKeys
+    {
+        return self::$pending ??= new PendingKeys;
     }
 
     private function ensureExtensionsExist(): void

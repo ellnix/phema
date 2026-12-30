@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Phema\Load;
 
 use Illuminate\Database\Connection;
-use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\MySqlConnection;
 use LogicException;
 use Throwable;
 
@@ -62,51 +62,75 @@ final readonly class MySqlKeyCheck
     {
         $database = $this->connection->getDatabaseName();
         $prefix = $this->connection->getTablePrefix();
-        $maria = $this->connection->getDriverName() === 'mariadb' || $this->isMaria();
-        $listed = $this->listed($database);
-        $pointing = $this->pointingInto($database);
+        $maria = $this->connection instanceof MySqlConnection && $this->connection->isMaria();
+        // Once names are folded, the server's spelling of one need not be the file's.
+        $folded = ! in_array($this->connection->scalar('select @@lower_case_table_names', [], false), [0, '0'], true);
+        $fold = fn (string $name): string => $folded ? mb_strtolower($name) : $name;
+        $listed = [];
+
+        foreach ($this->listed($database) as $id => $key) {
+            $listed[$fold($id)] = $key;
+        }
+
+        $pointing = [];
+
+        foreach ($this->pointingInto($database) as $id => [$target, $nullable]) {
+            $pointing[$fold($id)] = [$fold($target), $nullable];
+        }
+
         $innodb = [];
 
         foreach ($this->rows('select table_name as t from information_schema.tables where table_schema = ? and engine = ?', [$database, 'InnoDB']) as $row) {
-            $innodb[$row['t']] = true;
+            $innodb[$fold((string) $row['t'])] = true;
         }
 
         $indexes = [];
 
-        foreach ($this->pending->indexes as $table => $declared) {
-            $indexes[$prefix.$table] = $declared;
+        foreach ($this->pending->indexes[$this->connection->getName()] ?? [] as $table => $names) {
+            $indexes[$fold($prefix.$table)] = array_fill_keys(array_map(mb_strtolower(...), $names), true);
         }
 
         $unanswered = [];
         $other = [];
         $mine = [];
-        // The indexes that keys add, by the time each key's turn comes: a key is named like its index.
+        // A key that needs an index of its own makes it under its own name: by
+        // table, those of all keys, and of those whose turn has come.
+        $named = [];
         $made = [];
 
         foreach ($this->pending->keys as $key) {
-            $table = $prefix.$key->table;
-            $id = "{$database}.{$table}.{$key->name()}";
+            $named[$fold($prefix.$key->table)][mb_strtolower($key->name())] = true;
+        }
+
+        foreach ($this->pending->keys as $key) {
+            if ($key->connection->getName() !== $this->connection->getName()) {
+                continue;
+            }
+
+            $table = $fold($prefix.$key->table);
+            $id = $fold("{$database}.{$prefix}{$key->table}.{$key->name()}");
             $mine[$id] = true;
 
             // Other engines take a foreign key and keep none, however it is added.
             if ($key->inline && isset($innodb[$table])) {
                 [$index, $onUpdate] = $listed[$id] ?? [null, null];
-                [$target, $nullable] = $pointing[$id] ?? [null, false];
+                [$target, $nullable] = $pointing[$id] ?? ['', false];
+                $index = $index === null ? null : mb_strtolower($index);
 
                 if ($index === null) {
                     $unanswered[] = $key;
-                } elseif (isset($indexes[$target]) && ! isset($indexes[$target][$index]) && ! isset($made[$target][$index])) {
+                } elseif (isset($named[$target][$index]) && ! isset($made[$target][$index]) && ! isset($indexes[$target][$index])) {
                     $other["{$key->table}.{$key->name()}"] = "it uses the index [{$index}], which only a later key makes";
                 } elseif ($maria && $onUpdate === 'CASCADE' && $nullable) {
                     $other["{$key->table}.{$key->name()}"] = 'it cascades updates from a column that may be null into one that may not';
                 }
             }
 
-            $made[$table][$key->name()] = true;
+            $made[$table][mb_strtolower($key->name())] = true;
         }
 
-        // Keys of tables that were there before, which the server checks when it creates their target.
-        foreach ($pointing as $id => [$target, $nullable]) {
+        // Keys of tables that were there before. MySQL looks at them itself when it makes their target.
+        foreach ($maria ? $pointing : [] as $id => [$target, $nullable]) {
             if (isset($mine[$id]) || ! isset($indexes[$target], $innodb[$target])) {
                 continue;
             }
@@ -115,7 +139,7 @@ final readonly class MySqlKeyCheck
 
             if ($index === null) {
                 $other[$id] = 'it was there before, and no index of its new target answers it';
-            } elseif ($maria && $onUpdate === 'CASCADE' && $nullable) {
+            } elseif ($onUpdate === 'CASCADE' && $nullable) {
                 $other[$id] = 'it was there before, and cascades updates into its new target from a column that may be null';
             }
         }
@@ -175,20 +199,8 @@ final readonly class MySqlKeyCheck
 
     private function addAgain(PendingKey $key): void
     {
-        $blueprint = new LoadBlueprint($this->connection, $key->table);
-        $blueprint->dropForeign($key->name());
-        $blueprint->build();
-
-        $blueprint = new LoadBlueprint($this->connection, $key->table);
-        $blueprint->add($key->definition);
-        $blueprint->build();
-    }
-
-    private function isMaria(): bool
-    {
-        $row = $this->rows('select version() as v', [])[0] ?? [];
-
-        return str_contains((string) ($row['v'] ?? ''), 'MariaDB');
+        LoadBlueprint::dropForeignKey($key);
+        LoadBlueprint::addForeignKey($key);
     }
 
     /**

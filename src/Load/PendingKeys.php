@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Phema\Load;
 
 use Illuminate\Database\Connection;
-use Illuminate\Database\Schema\ForeignKeyDefinition;
 
 /**
  * What one load still has to know about its foreign keys once their tables are
@@ -17,31 +16,26 @@ final class PendingKeys
     public array $keys = [];
 
     /**
-     * What each table's create statement indexes, by index name; "PRIMARY" for the primary key.
+     * The names of what each table's create statement indexes on MySQL and
+     * MariaDB, by connection and table.
      *
      * @var array<string, array<string, list<string>>>
      */
     public array $indexes = [];
 
-    public function add(Connection $connection, string $table, ForeignKeyDefinition $definition): void
-    {
-        $this->keys[] = new PendingKey($connection, $table, $definition);
-    }
-
     /**
-     * Whether an index of the table starts with the columns, so that a key over
-     * them makes no index of its own.
-     *
-     * @param  list<string>  $columns
+     * @return list<Connection> Those on which a create statement made a key.
      */
-    public function covers(string $table, array $columns): bool
+    public function unchecked(): array
     {
-        foreach ($this->indexes[$table] ?? [] as $indexed) {
-            if (array_slice($indexed, 0, count($columns)) === $columns) {
-                return true;
+        $connections = [];
+
+        foreach ($this->keys as $key) {
+            if ($key->inline) {
+                $connections[$key->connection->getName()] = $key->connection;
             }
         }
 
-        return false;
+        return array_values($connections);
     }
 }
