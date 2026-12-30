@@ -1260,3 +1260,28 @@ foreach ($plan->run as $engine) {
 foreach ($plan->skip as $engine => $reason) {
     it("warns when the only migration failed on {$engine}")->skip($reason);
 }
+
+it('forgets what an earlier command in the same process began', function () {
+    autoDumping(function (MigrationRun $run): void {
+        breaks($run, '000001_half', false);
+
+        expect(fn () => $run->artisan('migrate'))->toThrow(QueryException::class);
+
+        expect(fn () => command($run, function (): void {
+            throw new RuntimeException('before any migration');
+        }))->toThrow(RuntimeException::class)
+            ->and(Artisan::output())->not->toContain('schema file');
+    });
+});
+
+it('takes no decision to dump from a migration having begun', function () {
+    autoDumping(function (MigrationRun $run): void {
+        // Ends on settings that name another database, so it does not count as a change.
+        $key = "database.connections.{$run->default->connection}.host";
+        $run->migration('000001_moves', 'config(['.var_export($key, true)." => 'elsewhere']);");
+
+        [$exit, $output, $dumps] = $run->artisan('migrate');
+
+        expect([$exit, $dumps])->toBe([0, 0])->and($output)->not->toContain('schema file');
+    });
+});
