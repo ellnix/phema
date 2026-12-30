@@ -6,12 +6,13 @@ namespace Phema\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
-use Illuminate\Database\Connection;
+use Illuminate\Database\DatabaseManager;
 use Phema\Dump\SchemaFile;
 use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use RuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
+use Symfony\Component\Console\Output\OutputInterface;
 
 final class SetupFreshCommand extends Command
 {
@@ -25,39 +26,57 @@ final class SetupFreshCommand extends Command
 
     protected $description = 'Drop all tables, load the PHP schema and run the pending migrations';
 
-    public function handle(SchemaFile $file, SchemaLoad $load, Loader $loader): int
-    {
+    public function handle(
+        SchemaFile $file,
+        SchemaLoad $load,
+        Loader $loader,
+        DatabaseManager $databases,
+    ): int {
         // Everything that can be known to fail is checked before anything is dropped.
         try {
             $schema = $file->load();
         } catch (RuntimeException $error) {
-            $this->components->error($error->getMessage());
-
-            return self::FAILURE;
+            return $this->refuse($error->getMessage());
         }
 
         $name = $load->connectionName($this->option('database'));
-        $connection = $load->connection($name);
+        $target = WipeTarget::of($databases, $name);
 
         // db:wipe would only fail here after it has dropped the tables.
-        if ($this->option('drop-types') && $connection->getDriverName() !== 'pgsql') {
-            $this->components->error('Only PostgreSQL supports --drop-types. Nothing was dropped.');
-
-            return self::FAILURE;
+        if ($this->option('drop-types') && $target->connection->getDriverName() !== 'pgsql') {
+            return $this->refuse('Only PostgreSQL supports --drop-types. Nothing was dropped.');
         }
 
-        $this->printScope($name, $connection);
+        $unsafe = $target->unsafePath($this->laravel->basePath());
+
+        if ($unsafe !== null) {
+            return $this->refuse("{$unsafe} Nothing was dropped.");
+        }
+
+        $database = $target->database();
+        $this->printScope($name, $target, $database);
 
         if (! $this->confirmToProceed() || ! $this->ensureDatabase($name)) {
             return self::FAILURE;
         }
 
+        // Creating a database replaces the connections.
+        $target = WipeTarget::of($databases, $name);
+
+        if ($database === null) {
+            $this->printScope($name, $target, $target->database());
+        }
+
         try {
             $loader->check($load->connection($name));
         } catch (LoadFailed $error) {
-            $this->components->error($error->getMessage());
+            return $this->refuse($error->getMessage());
+        }
 
-            return self::FAILURE;
+        $mismatch = $target->mismatch(new WipeTarget($load->connection($name), $name));
+
+        if ($mismatch !== null) {
+            return $this->refuse("{$mismatch} Nothing was dropped.");
         }
 
         $wiped = $this->call('db:wipe', array_filter([
@@ -75,39 +94,37 @@ final class SetupFreshCommand extends Command
         return $this->loadAndMigrate($load, $name, $schema, true);
     }
 
-    /**
-     * Says what db:wipe is about to drop, which differs by engine.
-     */
-    private function printScope(string $name, Connection $connection): void
+    private function refuse(string $reason): int
     {
-        $views = (bool) $this->option('drop-views');
-        $dropped = match ($connection->getDriverName()) {
-            // Laravel empties the file of a SQLite database.
-            'sqlite' => $this->isSqliteFile($connection)
-                ? ['everything in the database file: tables, views and triggers']
-                : ['every table and trigger', ...($views ? ['every view'] : [])],
-            'pgsql' => [
-                sprintf(
-                    'every table in the search_path [%s], and whatever depends on one',
-                    implode(', ', $connection->getSchemaBuilder()->getCurrentSchemaListing() ?? []),
-                ),
-                ...($views ? ['every view there'] : []),
-                ...($this->option('drop-types') ? ['every type and domain there'] : []),
-            ],
-            default => ['every table', ...($views ? ['every view'] : [])],
-        };
+        $this->components->error(OutputFormatter::escape($reason));
 
-        $this->components->warn(OutputFormatter::escape(
-            "Wiping the database [{$connection->getDatabaseName()}] on the [{$name}] connection, including"
-            .' tables Phema did not create and tables without the connection\'s prefix.'
-        ));
-        $this->components->bulletList(array_map(OutputFormatter::escape(...), $dropped));
+        return self::FAILURE;
     }
 
-    private function isSqliteFile(Connection $connection): bool
+    /**
+     * Plain lines: components would shorten paths, and --quiet must not hide this.
+     */
+    private function printScope(string $name, WipeTarget $target, ?string $database): void
     {
-        $database = $connection->getDatabaseName();
+        $endpoint = $target->endpoint();
+        $schema = $database === null ? null : $target->schema();
+        $prefix = $target->connection->getTablePrefix();
 
-        return $database !== ':memory:' && ! str_contains($database, 'mode=memory');
+        $lines = [
+            "This will drop, on the [{$name}] connection:",
+            '  database ['.($database ?? $target->connection->getDatabaseName()).']'
+                .($database === null ? ', which could not be asked for its name and may not exist yet' : '')
+                .($schema === null ? '' : " (current schema [{$schema}])")
+                .($endpoint === '' ? '' : " at [{$endpoint}]"),
+            ...array_map(
+                static fn (string $kind): string => "  - {$kind}",
+                $target->scope((bool) $this->option('drop-views'), (bool) $this->option('drop-types')),
+            ),
+            'Tables Phema did not create are included'.($prefix === '' ? '.' : ", and those without the [{$prefix}] prefix."),
+        ];
+
+        foreach ($lines as $line) {
+            $this->output->writeln(OutputFormatter::escape($line), OutputInterface::VERBOSITY_QUIET);
+        }
     }
 }

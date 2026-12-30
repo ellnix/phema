@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -281,6 +282,165 @@ foreach (Engines::only('pgsql')->run as $engine) {
                 ->and($types())->not->toContain('mood');
         });
     });
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('phema:setup:fresh refuses when new tables would go to a schema that db:wipe does not empty', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a', ['search_path' => null]);
+            SetupApp::precious($database);
+            $connection = DB::connection($database->connection);
+            $connection->statement('create schema app');
+            $connection->statement("alter database {$database->name} set search_path = app");
+            DB::purge($database->connection);
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('schema [app], which db:wipe does not empty')
+                ->and(SetupApp::table($database, 'public.precious')->value('value'))->toBe('keep');
+        });
+    });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('phema:setup:fresh refuses a relative SQLite path that the working directory decides', function (bool $shadowed) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($shadowed): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+            $relative = 'phema_relative.sqlite';
+            $here = (string) getcwd();
+            $elsewhere = dirname($app->file('cwd/.keep', ''));
+            $own = base_path($relative);
+            copy(Engines::sqliteDatabasePath($database->name), $own);
+
+            if ($shadowed) {
+                copy($own, "{$elsewhere}/{$relative}");
+            }
+
+            config(["database.connections.{$database->connection}.database" => $relative]);
+            DB::purge($database->connection);
+
+            try {
+                chdir($elsewhere);
+                $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+                $output = Artisan::output();
+
+                expect($exit)->toBe(1)
+                    ->and($output)->toContain('is relative')->toContain('Nothing was dropped')
+                    ->and(is_file("{$elsewhere}/{$relative}"))->toBe($shadowed)
+                    ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep');
+
+                // From the application's directory the path means one file, printed in full.
+                chdir(base_path());
+                DB::purge($database->connection);
+                $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+                $output = Artisan::output();
+
+                expect($exit)->toBe(0)->and($output)->toContain((string) realpath($own));
+            } finally {
+                chdir($here);
+                DB::purge($database->connection);
+                @unlink($own);
+            }
+        });
+    })->with(['another file there' => true, 'no file there' => false]);
+
+    test('phema:setup:fresh refuses when the load would use another database than db:wipe', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $wiped = $app->database('a');
+            $loaded = $app->database('b');
+            SetupApp::precious($wiped);
+
+            try {
+                Migrator::resolveConnectionsUsing(fn () => DB::connection($loaded->connection));
+                $exit = Artisan::call('phema:setup:fresh', ['--database' => $wiped->connection]);
+                $output = Artisan::output();
+            } finally {
+                (new ReflectionProperty(Migrator::class, 'connectionResolverCallback'))->setValue(null, null);
+            }
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('different databases')
+                ->and(SetupApp::table($wiped, 'precious')->value('value'))->toBe('keep')
+                ->and(SetupApp::schema($loaded)->getTables())->toBe([]);
+        });
+    });
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('phema:setup:fresh names the database that --database=::read leads to', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $configured = $app->database('a');
+            $real = $app->database('b');
+            SetupApp::precious($configured);
+            SetupApp::precious($real);
+            config([
+                "database.connections.{$configured->connection}.read" => ['database' => $real->name],
+                "database.connections.{$configured->connection}.write" => [],
+            ]);
+            DB::purge($configured->connection);
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => "{$configured->connection}::read"]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(0)
+                ->and($output)->toContain("database [{$real->name}]")->toContain('at [127.0.0.1:')
+                ->and(SetupApp::schema($real)->hasTable('precious'))->toBeFalse();
+        });
+    });
+}
+
+foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
+    test("{$engine}: phema:setup:fresh refuses an endpoint connected to another database than configured", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $configured = $app->database('a');
+            $real = $app->database('b');
+            SetupApp::precious($configured);
+            SetupApp::precious($real);
+            config([
+                "database.connections.{$configured->connection}.read" => ['database' => $real->name],
+                "database.connections.{$configured->connection}.write" => [],
+            ]);
+            DB::purge($configured->connection);
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => "{$configured->connection}::read"]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('but connected to')
+                ->and(SetupApp::table($real, 'precious')->value('value'))->toBe('keep');
+        });
+    });
+}
+
+// Only Laravel 13 has direct endpoints.
+if ((new ReflectionClass(Connection::class))->hasMethod('hasDirectConnection')) {
+    foreach (Engines::only('pgsql')->run as $engine) {
+        test('phema:setup:fresh names the database of the direct endpoint, which it wipes', function () use ($engine) {
+            SetupApp::run($engine, function (SetupApp $app): void {
+                $pooled = $app->database('a');
+                $real = $app->database('b');
+                SetupApp::precious($pooled);
+                SetupApp::precious($real);
+                config(["database.connections.{$pooled->connection}.direct" => ['database' => $real->name]]);
+                DB::purge($pooled->connection);
+
+                $exit = Artisan::call('phema:setup:fresh', ['--database' => $pooled->connection]);
+                $output = Artisan::output();
+
+                expect($exit)->toBe(0)
+                    ->and($output)->toContain("database [{$real->name}]")
+                    ->and($output)->not->toContain($pooled->name)
+                    ->and(SetupApp::schema($real)->hasTable('precious'))->toBeFalse();
+
+                config(["database.connections.{$pooled->connection}.direct" => null]);
+                DB::purge($pooled->connection);
+                expect(SetupApp::table($pooled, 'precious')->value('value'))->toBe('keep');
+            });
+        });
+    }
 }
 
 foreach ($plan->skip as $engine => $reason) {
