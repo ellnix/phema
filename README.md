@@ -4,7 +4,9 @@ Phema writes the structure of your database into one PHP file, `database/schema.
 
 A new developer, a test server or a CI job then gets the current tables in one step, without running every migration. Unlike a SQL dump, the file is ordinary Laravel code: you can read it, review its changes in a pull request, and, for common column types, load it on another database engine than the one it came from. Your migrations stay where they are.
 
-It is inspired by the `schema.rb` of Ruby on Rails.
+It holds structure only, not rows. A migration that inserts rows counts as run after a load, so those rows are missing: put such data in a seeder.
+
+Phema is inspired by the `schema.rb` of Ruby on Rails.
 
 ## An example
 
@@ -45,8 +47,6 @@ return new class extends PhemaSchema
 This one comes from SQLite. The same migrations on another engine give a file that differs in details, such as integer types and the names of foreign keys.
 
 The file is deterministic: the same structure, migrations and settings give the same bytes, so it only changes in git when your database does.
-
-The file holds structure only. Rows that your migrations insert are not in it, and those migrations count as run after a load. Put such data in a seeder.
 
 > [!WARNING]
 > `schema.php` is PHP that runs when you load it. Trust it, and review it, like a migration.
@@ -181,7 +181,7 @@ PHEMA_AUTO_DUMP_ON_MIGRATION=false
 
 The file is updated when a migration command ends. Only the default connection counts.
 
-If a migration or the command that ran it fails after at least one migration has finished, the old file stays and a warning says so.
+If a migration, or the command that ran it, fails after a migration has begun, the old file stays and a warning says so. When no migration had finished, the warning says the file "may be out of date": a failed migration can leave changes behind, unless the database rolled it back.
 
 After `migrate:reset` the file describes an empty database, because the database is empty.
 
@@ -189,7 +189,6 @@ In these cases the file is left as it was **without a word**. Run `php artisan p
 
 - the process was killed, or something in it called `exit()`, before the command ended
 - the migrations were started from a web request, not from the console
-- a migration failed after changing the database, and no other migration of that run had finished before it
 - the migrations ran inside a command that keeps running, such as `queue:work` or `schedule:work`: the file is updated only if that command ends normally, not if it is killed. An interactive `tinker` session never updates it
 - a `CommandFinished` listener of your application threw or returned `false`, which keeps the end of the command from Phema
 - `migrate:fresh` emptied the database and then failed before any migration ran, for example on a `database/schema/*.sql` file that does not load
