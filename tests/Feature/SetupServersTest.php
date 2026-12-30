@@ -115,6 +115,99 @@ foreach (Engines::only('pgsql')->run as $engine) {
     })->with(['plain name' => '', '::direct' => '::direct']);
 }
 
+foreach ($plan->run as $engine) {
+    test("{$engine}: the setup commands refuse a ::read that is configured unlike the write server", function (string $command) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($command): void {
+            $write = $app->database('a');
+            $read = $app->database('b');
+            reconfigure($write, ['read' => place($read), 'write' => []]);
+
+            $exit = Artisan::call($command, ['--database' => $write->connection.'::read']);
+            $output = Artisan::output();
+            reconfigure($write, ['read' => null, 'write' => null]);
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('may run on the write server')->toContain('without "::read"');
+
+            foreach ([$write, $read] as $database) {
+                expect(SetupApp::schema($database)->hasTable('load_parents'))->toBeFalse()
+                    ->and(SetupApp::schema($database)->hasTable('migrations'))->toBeFalse();
+            }
+        });
+    })->with(['phema:setup', 'phema:setup:fresh']);
+
+    test("{$engine}: the setup commands take ::read where it is configured like the write server", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            reconfigure($database, ['read' => place($database), 'write' => []]);
+            $name = $database->connection.'::read';
+
+            expect(Artisan::call('phema:setup', ['--database' => $name]))->toBe(0)
+                ->and(Artisan::call('phema:setup:fresh', ['--database' => $name]))->toBe(0)
+                ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+        });
+    });
+}
+
+foreach ($plan->run as $engine) {
+    test("{$engine}: a read server that lags behind does not stop the setup commands", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($engine): void {
+            $database = $app->database('a');
+            $lagging = $app->database('b');
+            reconfigure($database, ['read' => place($lagging), 'write' => place($database)]);
+
+            foreach (['phema:setup', 'phema:setup:fresh'] as $command) {
+                $exit = Artisan::call($command, ['--database' => $database->connection]);
+                $output = Artisan::output();
+
+                expect($exit)->toBe(0)->and($output)->toContain('2 migrations recorded');
+            }
+
+            reconfigure($database, ['read' => null, 'write' => null]);
+            expect(SetupApp::schema($database)->hasTable('later'))->toBeTrue()
+                ->and(SetupApp::schema($lagging)->getTables($engine === 'sqlite' ? 'main' : ($engine === 'pgsql' ? 'public' : $lagging->name)))->toBe([]);
+        });
+    });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('the journal mode is that of the SQLite file written to, not of the one read', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a');
+            $replica = $app->database('b');
+            DB::connection($database->connection)->statement('pragma journal_mode = wal');
+            reconfigure($database, ['read' => place($replica), 'write' => place($database)]);
+
+            expect(Artisan::call('phema:setup:fresh', ['--database' => $database->connection]))->toBe(0);
+
+            reconfigure($database, ['read' => null, 'write' => null]);
+            expect(DB::connection($database->connection)->scalar('pragma journal_mode'))->toBe('wal')
+                ->and(DB::connection($replica->connection)->scalar('pragma journal_mode'))->not->toBe('wal');
+        });
+    });
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('the setup commands see several direct hosts when the driver comes from the url', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            $server = Engines::connectionConfig($database->engine, $database->name);
+            assert(is_string($server['username']) && is_string($server['password']) && is_int($server['port']));
+            // No driver among the settings: only the url names it.
+            reconfigure($database, [
+                'driver' => null,
+                'url' => "pgsql://{$server['username']}:{$server['password']}@127.0.0.1:{$server['port']}/{$database->name}",
+                'direct' => ['host' => ['127.0.0.1', 'localhost']],
+            ]);
+
+            $exit = Artisan::call('phema:setup', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)->and($output)->toContain('through "direct"');
+        });
+    });
+}
+
 foreach ($plan->skip as $engine => $reason) {
     test("{$engine}: setup and several servers")->skip($reason);
 }

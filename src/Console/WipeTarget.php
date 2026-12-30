@@ -169,7 +169,8 @@ final readonly class WipeTarget
     /**
      * Why a SQLite file cannot be emptied now. Truncating it under another
      * connection, or beside a WAL file, can leave or bring back the old tables,
-     * so WAL is turned off first, which only works for the sole user.
+     * so WAL is turned off first, which only works for the sole user. The
+     * exclusive lock finds a writer outside WAL, and is let go for db:wipe.
      */
     public function claim(): ?string
     {
@@ -177,17 +178,46 @@ final readonly class WipeTarget
             return null;
         }
 
-        try {
-            $mode = $this->connection->scalar('pragma journal_mode', [], false);
+        $wal = $this->usesWal();
 
-            if ($mode === 'wal') {
-                $mode = $this->connection->scalar('pragma journal_mode = delete', [], false);
+        try {
+            if ($wal && $this->connection->scalar('pragma journal_mode = delete', [], false) === 'wal') {
+                return 'The SQLite database is in use.';
             }
+
+            $this->connection->unprepared('begin exclusive');
+            $this->connection->unprepared('rollback');
         } catch (Throwable $error) {
+            if ($wal) {
+                $this->restoreWal();
+            }
+
             return 'The SQLite database cannot be emptied safely: '.($error->getPrevious()?->getMessage() ?? $error->getMessage());
         }
 
-        return $mode === 'wal' ? 'The SQLite database is in use.' : null;
+        return null;
+    }
+
+    public function usesWal(): bool
+    {
+        try {
+            return $this->isSqliteFile() && $this->connection->scalar('pragma journal_mode', [], false) === 'wal';
+        } catch (Throwable) {
+            // claim() then fails on the same file and says why.
+            return false;
+        }
+    }
+
+    /**
+     * False when the file could not be put back into WAL mode.
+     */
+    public function restoreWal(): bool
+    {
+        try {
+            return $this->connection->scalar('pragma journal_mode = wal', [], false) === 'wal';
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**

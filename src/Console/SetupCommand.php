@@ -25,10 +25,10 @@ final class SetupCommand extends Command
     public function handle(SchemaFile $file, SchemaLoad $load): int
     {
         $name = $load->connectionName($this->option('database'));
-        $ambiguous = $load->severalServers($name);
+        $refusal = $load->refusal($name);
 
-        if ($ambiguous !== null) {
-            $this->components->error(OutputFormatter::escape("{$ambiguous} Nothing was changed."), OutputInterface::VERBOSITY_QUIET);
+        if ($refusal !== null) {
+            $this->components->error(OutputFormatter::escape("{$refusal} Nothing was changed."), OutputInterface::VERBOSITY_QUIET);
 
             return self::FAILURE;
         }

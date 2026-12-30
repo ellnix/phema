@@ -65,10 +65,10 @@ final class SetupFreshCommand extends Command
         }
 
         $name = $load->connectionName($this->option('database'));
-        $ambiguous = $load->severalServers($name);
+        $refusal = $load->refusal($name);
 
-        if ($ambiguous !== null) {
-            return $this->refuse("{$ambiguous} Nothing was dropped.");
+        if ($refusal !== null) {
+            return $this->refuse("{$refusal} Nothing was dropped.");
         }
 
         $target = WipeTarget::of($databases, $name);
@@ -110,6 +110,7 @@ final class SetupFreshCommand extends Command
             return $this->refuse("{$mismatch} Nothing was dropped.");
         }
 
+        $wal = $target->usesWal();
         $claim = $target->claim();
 
         if ($claim !== null) {
@@ -126,6 +127,11 @@ final class SetupFreshCommand extends Command
             $handler->report($error);
             $handler->renderForConsole($this->output, $error);
             $status = self::FAILURE;
+        }
+
+        // claim() turned it off.
+        if ($wal && ! $target->restoreWal()) {
+            $this->components->warn('The SQLite database is no longer in WAL mode.', OutputInterface::VERBOSITY_QUIET);
         }
 
         if ($status !== self::SUCCESS) {
