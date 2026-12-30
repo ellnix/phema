@@ -45,7 +45,15 @@ final class LoadBlueprint extends Blueprint
             $this->ensureExtensionsExist();
             $this->escapeMySqlStrings();
 
-            parent::build();
+            // Not Blueprint::build(), which prepares each statement: before PHP 8.4, PDO's parser for
+            // parameters takes a backslash for an escape everywhere and does not know backticks, so it
+            // can lose track of the strings and replace a "?" or ":name" inside one.
+            /** @var list<literal-string> $statements Compiled by Laravel's grammar. */
+            $statements = $this->toSql();
+
+            foreach ($statements as $statement) {
+                $this->connection->unprepared($statement);
+            }
         } catch (Throwable $exception) {
             throw LoadFailed::forTable($this->table, $this->connection->getDriverName(), $exception);
         }

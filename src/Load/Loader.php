@@ -52,7 +52,15 @@ final readonly class Loader
                 };
 
                 if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
-                    $connection->transaction($load);
+                    $connection->transaction(function () use ($connection, $load): void {
+                        // Laravel only doubles the quotes in a string. With this setting off, a backslash
+                        // would change the value, or end the string and have the rest run as SQL.
+                        if ($connection->getDriverName() === 'pgsql') {
+                            $connection->statement('set local standard_conforming_strings = on');
+                        }
+
+                        $load();
+                    });
                 } else {
                     MySqlTransport::utf8mb4($connection, fn () => $this->withExplicitTimestamps($connection, $load));
                 }
