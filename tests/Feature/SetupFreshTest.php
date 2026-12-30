@@ -700,6 +700,96 @@ foreach (Engines::only('pgsql')->run as $engine) {
     });
 }
 
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('phema:setup:fresh drops nothing while another process writes to a SQLite database', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a', ['busy_timeout' => 50]);
+            SetupApp::precious($database);
+            $writer = new PDO('sqlite:'.Engines::sqliteDatabasePath($database->name));
+            $writer->exec('begin immediate');
+            $writer->exec("insert into precious values ('uncommitted')");
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+            $output = Artisan::output();
+            $writer->exec('rollback');
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('Nothing was dropped')
+                ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep');
+        });
+    });
+
+    test('phema:setup:fresh leaves a SQLite database in WAL mode', function (bool $fails) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($fails): void {
+            $database = $app->database();
+            DB::connection($database->connection)->statement('pragma journal_mode = wal');
+
+            if ($fails) {
+                $app->file('migrations/2024_03_01_000000_broken.php', <<<'PHP'
+                    <?php
+
+                    return new class extends Illuminate\Database\Migrations\Migration
+                    {
+                        public function up(): void
+                        {
+                            throw new RuntimeException('Broken migration.');
+                        }
+                    };
+                    PHP);
+            }
+
+            expect(Artisan::call('phema:setup:fresh', ['--database' => $database->connection]))->toBe($fails ? 1 : 0);
+            DB::purge($database->connection);
+            expect(DB::connection($database->connection)->scalar('pragma journal_mode'))->toBe('wal');
+        });
+    })->with(['after it succeeded' => false, 'after it failed' => true]);
+
+    test('phema:setup:fresh compares host and port of the wipe and the load', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+            // The same file, said to be on another server: only the endpoint differs.
+            config(['database.connections.elsewhere' => [
+                ...(array) config("database.connections.{$database->connection}"),
+                'host' => 'elsewhere',
+            ]]);
+
+            try {
+                Migrator::resolveConnectionsUsing(fn () => DB::connection('elsewhere'));
+                $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+                $output = Artisan::output();
+            } finally {
+                (new ReflectionProperty(Migrator::class, 'connectionResolverCallback'))->setValue(null, null);
+                DB::purge('elsewhere');
+            }
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('different databases')
+                ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep');
+        });
+    });
+}
+
+foreach ($plan->run as $engine) {
+    test("{$engine}: phema:setup:fresh says again what it will drop once a missing database exists", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            DB::purge($database->connection);
+            Engines::dropDatabase($database->engine, $database->name);
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection, '--force' => true]);
+            $output = Artisan::output();
+            $scopes = explode('This will drop', $output);
+
+            expect($exit)->toBe(0)
+                ->and($scopes)->toHaveCount(3)
+                ->and($scopes[1])->toContain('could not be asked')
+                ->and($scopes[2])->toContain($database->name)
+                ->and(str_contains($scopes[2], 'could not be asked'))->toBeFalse();
+        });
+    });
+}
+
 foreach ($plan->skip as $engine => $reason) {
     test("{$engine}: phema:setup:fresh")->skip($reason);
 }
