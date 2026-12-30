@@ -274,6 +274,22 @@ foreach ($plan->run as $engine) {
         }
     })->with(['native prepares' => false, 'emulated prepares' => true]);
 
+    it("refuses a first counter value that is no number on {$engine}", function () use ($engine) {
+        $database = TestDatabase::fresh($engine, 'a');
+
+        try {
+            $connection = DB::connection($database->connection);
+            $failure = expressionLoad($connection, function (Blueprint $table) {
+                $table->integer('k', true)->set('from', '5, comment = 1');
+            });
+
+            expect($failure)->toContain('not a number')
+                ->and($connection->getSchemaBuilder()->hasTable('t'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+
     it("accepts no other ON UPDATE than the current time on {$engine}", function () use ($engine) {
         $database = TestDatabase::fresh($engine, 'a');
 

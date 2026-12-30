@@ -8,6 +8,7 @@ use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Grammar;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\Schema\ColumnDefinition;
 use Illuminate\Database\Schema\ForeignKeyDefinition;
 use PDO;
 use Phema\PdoParser;
@@ -237,10 +238,12 @@ final class LoadBlueprint extends Blueprint
                         // A foreign key's is an action, a column's the time of the change.
                         $key === 'onUpdate' => $definition instanceof ForeignKeyDefinition ? 'action' : 'update',
                         $key === 'onDelete' => 'action',
-                        $expression => 'expression',
                         in_array($key, ['storedAs', 'virtualAs', 'storedAsJson', 'virtualAsJson', 'generatedAs', 'definition'], true) => 'expression',
                         in_array($key, ['collation', 'charset', 'algorithm', 'language', 'subtype', 'lock'], true) => 'name',
                         in_array($key, ['length', 'precision', 'total', 'places', 'srid', 'dimensions'], true) => 'number',
+                        // A column's first counter value, which MySQL gets in a statement of its own.
+                        in_array($key, ['from', 'startingValue'], true) && $definition instanceof ColumnDefinition => 'number',
+                        $expression => 'expression',
                         $key === 'operatorClass' => 'operator',
                         $key === 'allowed' && ($type === 'enum' || $type === 'set') => 'value',
                         default => null,
