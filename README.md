@@ -20,6 +20,16 @@ This schema file can then be used to quickly bootstrap a new database using the 
 
 Phema by default updates the `database/schema.php` file automatically when you run migrations or roll them back. To disable this behavior temporarily or permanently, see the configuration section.
 
+The update happens when a migration command ends, so in these cases the file is left as it was, without a word. Run `phema:dump` after them:
+
+- the process was killed, or something in it called `exit()`, before the command ended
+- the migrations were started from a web request, not from the console
+- the migrations ran inside a command that keeps running, such as `queue:work` or `schedule:work`: the file is updated only if that command ends normally, not if it is killed. `tinker` never updates it
+- a `CommandFinished` listener of your application threw or returned `false`, which keeps the end of the command from Phema
+- `migrate:fresh` emptied the database and then failed before any migration ran, for example on a `database/schema/*.sql` file that does not load
+
+One case does the opposite and writes the file. If a command of your own runs `migrate:refresh` with `$this->call()`, catches a failure between the rollback and the new migration run, and still succeeds, the emptied database is dumped: the file then describes an empty database. Fix the migration and migrate again, or restore the file from git.
+
 ## Configuration
 
 Run `php artisan vendor:publish PROVIDER_NOT_YET_DETERMINED` to publish the default phema configuration file in `config/phema`.
