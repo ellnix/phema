@@ -89,6 +89,6 @@ if ($plan->skip === [] && $plan->run === ['mysql', 'mariadb']) {
             TestDatabase::dropAll($databases);
         }
     })->with(['mariadb driver' => [null], 'mysql driver' => ['mysql']]);
-} else {
+} elseif ($plan->skip !== []) {
     it('writes the same file from MySQL and MariaDB')->skip('needs both MySQL and MariaDB');
 }
