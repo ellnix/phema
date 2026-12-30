@@ -325,7 +325,7 @@ The defaults and generated columns in the file hold SQL that was copied from a d
 Also refused:
 
 - with `PDO::ATTR_EMULATE_PREPARES` on, an expression that contains `;`, even inside a string (MySQL, MariaDB, PostgreSQL)
-- before PHP 8.4, also without it, an expression that contains `;` in a statement that contains `?` or `:` (MySQL, MariaDB, PostgreSQL)
+- before PHP 8.4, also without it, an expression that contains `;` in a table whose SQL contains `?` or `:` (MySQL, MariaDB, PostgreSQL)
 - an enum column whose name has a double quote, on PostgreSQL and SQLite
 - before PHP 8.4, a table prefix with `?` or `:`, on MySQL and MariaDB. `phema:dump` refuses it too
 
