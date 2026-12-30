@@ -155,7 +155,7 @@ Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `
 
 **What stays**, except in a SQLite file: views without `--drop-views`, functions, procedures and events. On PostgreSQL also types without `--drop-types`, sequences of their own, materialized views even with `--drop-views`, and the tables under `dont_drop` in the connection, by default `spatial_ref_sys`. Views that depend on a dropped PostgreSQL table, materialized ones included, go with it.
 
-**Before it drops anything** it prints the connection, the database and the kinds of objects it will drop, also with `--quiet`. With `--silent` it shows nothing at all. It drops nothing when it cannot be sure, see [When a setup is refused](#when-a-setup-is-refused). If the load fails after the wipe, the old tables are gone.
+**Before it drops anything** it prints the connection, the database and the kinds of objects it will drop, also with `--quiet`. With `--silent` it shows nothing at all. It drops nothing when one of its checks fails, see [When a setup is refused](#when-a-setup-is-refused). If the load fails after the wipe, the old tables are gone.
 
 `phema:setup` and `phema:setup:fresh` never load Laravel's own `database/schema/*.sql` dumps.
 
