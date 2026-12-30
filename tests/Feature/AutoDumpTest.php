@@ -25,11 +25,13 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 use Phema\Dump\Dumper;
 use Phema\PhemaServiceProvider;
 use Phema\Tests\Support\BreakableConfig;
 use Phema\Tests\Support\CommandRunningSeeder;
+use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\FailingExceptionHandler;
 use Phema\Tests\Support\RebuildCommand;
 use Phema\Tests\Support\TestDatabase;
@@ -655,7 +657,7 @@ it('keeps the old file when the migrator failed on another connection in the sam
         });
 
         // Every run is counted, wherever it was: in doubt there is no dump.
-        expect([$exit, $dumps])->toBe([0, 0])->and($output)->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.');
+        expect([$exit, $dumps])->toBe([0, 0])->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.');
     });
 });
 
@@ -831,7 +833,7 @@ it('keeps the old file after a failed run was caught, and says so', function (st
 
         // In doubt there is no dump: an old file with a warning is right.
         expect([$exit, $dumps])->toBe([0, 0])
-            ->and($output)->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.')
+            ->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.')
             ->and($run->file())->toBe($old);
     });
 })->with(['Artisan::call()', 'the migrator']);
@@ -890,7 +892,7 @@ it('says that the file is out of date when a command fails after changing the da
             // The failure itself is not the point.
         }
 
-        expect($output->fetch())->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.')
+        expect($output->fetch())->toContain('The schema file was not updated because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.')
             ->and($run->file())->toBe($old);
     });
 })->with(['a later migration', 'its seeder']);
@@ -906,13 +908,20 @@ it('says that the file is out of date when migrate --graceful gives up half way'
     });
 });
 
-it('says nothing when a failure changed nothing', function () {
+it('says nothing when a command fails before any migration began', function () {
     autoDumping(function (MigrationRun $run): void {
-        $run->migration('000001_broken', "DB::statement('nonsense');");
+        $run->migration('000001_posts', creates('posts'));
+        $output = null;
 
-        [$exit, $output] = $run->artisan('migrate', ['--graceful' => true]);
+        try {
+            [, $output] = command($run, function (): void {
+                throw new RuntimeException('before any migration');
+            });
+        } catch (RuntimeException) {
+            // The failure itself is not the point.
+        }
 
-        expect($exit)->toBe(0)->and($output)->not->toContain('schema file');
+        expect($output)->toBeNull()->and(Artisan::output())->not->toContain('schema file');
     });
 });
 
@@ -1036,7 +1045,7 @@ it('does not dump the empty database after a command caught a migrate:refresh th
         });
 
         expect([$exit, $dumps])->toBe([0, 0])
-            ->and($output)->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.')
+            ->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.')
             ->and($run->file())->toBe($old);
     });
 });
@@ -1075,7 +1084,7 @@ it('keeps counting a run whose connection changed its database while it ran', fu
             $migrator->run([$run->directory.'/migrations']);
         });
 
-        expect($dumps)->toBe(0)->and($output)->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.');
+        expect($dumps)->toBe(0)->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.');
     });
 });
 
@@ -1101,7 +1110,7 @@ it('does not dump the empty database after a command of the application failed h
         });
 
         expect([$exit, $dumps])->toBe([0, 0])
-            ->and($output)->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.')
+            ->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.')
             ->and($run->file())->toBe($old);
     });
 });
@@ -1150,5 +1159,150 @@ it('dumps although a command inside failed before anything was migrated', functi
         });
 
         expect([$exit, $dumps])->toBe([0, 1])->and($run->file())->toContain("Schema::create('posts'");
+    });
+});
+
+/** Creates a table and then fails, in a transaction or not: only without one is the table left. */
+function breaks(MigrationRun $run, string $name, bool $withinTransaction = true): void
+{
+    $flag = $withinTransaction ? 'true' : 'false';
+    file_put_contents("{$run->directory}/migrations/2024_01_01_{$name}.php", <<<PHP
+        <?php
+
+        return new class extends Illuminate\\Database\\Migrations\\Migration
+        {
+            public \$withinTransaction = {$flag};
+
+            public function up(): void
+            {
+                Illuminate\\Support\\Facades\\Schema::create('half', fn (\$t) => \$t->increments('id'));
+                Illuminate\\Support\\Facades\\DB::statement('nonsense');
+            }
+        };
+        PHP);
+}
+
+it('warns too when a command catches the failure and succeeds', function () {
+    autoDumping(function (MigrationRun $run): void {
+        breaks($run, '000001_half', false);
+
+        [$exit, $output, $dumps] = command($run, function () use ($run): void {
+            try {
+                Artisan::call('migrate', migratingFrom($run, $run->default->connection));
+            } catch (QueryException) {
+                // The command carries on, and succeeds.
+            }
+        });
+
+        expect([$exit, $dumps])->toBe([0, 0])
+            ->and($output)->toContain('The schema file may be out of date')
+            ->and($run->file())->toBeNull();
+    });
+});
+
+it('says nothing about the default database when only another one failed to migrate', function () {
+    autoDumping(function (MigrationRun $run): void {
+        breaks($run, '000001_half', false);
+        $output = new BufferedOutput;
+
+        expect(fn () => Artisan::call('migrate', migratingFrom($run, $run->other->connection), $output))
+            ->toThrow(QueryException::class)
+            ->and($output->fetch())->not->toContain('schema file');
+    });
+});
+
+it('counts no migration as begun when it only pretended', function () {
+    autoDumping(function (MigrationRun $run): void {
+        $run->migration('000001_posts', creates('posts'));
+        app('migrator')->getRepository()->setSource($run->default->connection);
+        app('migrator')->getRepository()->createRepository();
+
+        [, $output] = $run->artisan('migrate', ['--pretend' => true]);
+        expect($output)->not->toContain('schema file');
+
+        // Even where the command fails afterwards.
+        expect(fn () => command($run, function () use ($run): void {
+            app('migrator')->run([$run->directory.'/migrations'], ['pretend' => true]);
+
+            throw new RuntimeException('after pretending');
+        }))->toThrow(RuntimeException::class)
+            ->and(Artisan::output())->not->toContain('schema file');
+    });
+});
+
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+
+foreach ($plan->run as $engine) {
+    it("warns that the file may be out of date when the only migration failed on {$engine}", function () use ($engine) {
+        $database = TestDatabase::fresh($engine, 'a');
+
+        try {
+            autoDumping(function (MigrationRun $run) use ($engine, $database): void {
+                config(['database.default' => $database->connection]);
+                breaks($run, '000001_half');
+                $output = new BufferedOutput;
+
+                // The command ends with exit code 1.
+                expect(fn () => Artisan::call('migrate', migratingFrom($run, $database->connection), $output))
+                    ->toThrow(QueryException::class);
+
+                expect($output->fetch())->toContain('The schema file may be out of date because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.')
+                    ->and($run->file())->toBeNull()
+                    // PostgreSQL rolls the migration back, and Phema cannot tell; the others leave the table.
+                    ->and(Schema::connection($database->connection)->hasTable('half'))->toBe($engine !== 'pgsql');
+            });
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+foreach ($plan->skip as $engine => $reason) {
+    it("warns when the only migration failed on {$engine}")->skip($reason);
+}
+
+it('forgets what an earlier command in the same process began', function () {
+    autoDumping(function (MigrationRun $run): void {
+        breaks($run, '000001_half', false);
+
+        expect(fn () => $run->artisan('migrate'))->toThrow(QueryException::class);
+
+        expect(fn () => command($run, function (): void {
+            throw new RuntimeException('before any migration');
+        }))->toThrow(RuntimeException::class)
+            ->and(Artisan::output())->not->toContain('schema file');
+    });
+});
+
+it('takes no decision to dump from a migration having begun', function () {
+    autoDumping(function (MigrationRun $run): void {
+        // Ends on settings that name another database, so it does not count as a change.
+        $key = "database.connections.{$run->default->connection}.host";
+        $run->migration('000001_moves', 'config(['.var_export($key, true)." => 'elsewhere']);");
+
+        [$exit, $output, $dumps] = $run->artisan('migrate');
+
+        expect([$exit, $dumps])->toBe([0, 0])->and($output)->not->toContain('schema file');
+    });
+});
+
+it('remembers a begun migration after a later one succeeded elsewhere', function () {
+    autoDumping(function (MigrationRun $run): void {
+        breaks($run, '000001_half', false);
+
+        [$exit, $output, $dumps] = command($run, function () use ($run): void {
+            try {
+                Artisan::call('migrate', migratingFrom($run, $run->default->connection));
+            } catch (QueryException) {
+                // The command carries on.
+            }
+
+            unlink($run->directory.'/migrations/2024_01_01_000001_half.php');
+            $run->migration('000002_posts', creates('posts'));
+            Artisan::call('migrate', migratingFrom($run, $run->other->connection));
+        });
+
+        expect([$exit, $dumps])->toBe([0, 0])
+            ->and($output)->toContain('The schema file may be out of date');
     });
 });

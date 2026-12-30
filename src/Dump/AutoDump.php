@@ -40,6 +40,9 @@ final class AutoDump
     /** Whether a migration changed that database. */
     private bool $changed = false;
 
+    /** Whether a migration began on it. It may have left something behind, even if none finished. */
+    private bool $started = false;
+
     /** Migration runs that have not ended. One that failed never does, so when in doubt there is no dump. */
     private int $unfinished = 0;
 
@@ -65,6 +68,7 @@ final class AutoDump
             $this->connection = $this->base($default);
             $this->target = $this->target();
             $this->changed = false;
+            $this->started = false;
             $this->unfinished = 0;
             $this->command = $event->input;
         });
@@ -73,6 +77,14 @@ final class AutoDump
     public function migrationsStarted(): void
     {
         $this->unfinished++;
+    }
+
+    /** Never leads to a dump, only to a warning if the run or its command fails. */
+    public function migrationStarted(): void
+    {
+        $this->safely(function (): void {
+            $this->started = $this->started || $this->isDescribed($this->migratorConnection());
+        });
     }
 
     /** One migration of a run: it stays in the database even if the run fails later. */
@@ -121,13 +133,11 @@ final class AutoDump
         }
 
         $this->command = null;
+        $succeeded = $event->exitCode === 0 && $this->unfinished === 0;
 
-        if ($this->changed) {
+        if ($this->changed || ($this->started && ! $succeeded)) {
             $output = $event->output;
-            $this->dump(
-                $event->exitCode === 0 && $this->unfinished === 0,
-                $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output,
-            );
+            $this->dump($succeeded, $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output);
         }
     }
 
@@ -142,9 +152,12 @@ final class AutoDump
                 return;
             }
 
-            // The database has changed, so where it cannot be dumped safely that has to be said.
+            // The database has changed, or may have, so where it cannot be dumped safely that has to be said.
             if (! $succeeded) {
-                $this->warn($output, 'The schema file was not updated because a migration or its command failed; run phema:dump.');
+                // With no migration finished, the failed one may well have left nothing behind.
+                $state = $this->changed ? 'was not updated' : 'may be out of date';
+                // No advice to dump alone: a file dumped while a migration is half applied does not load.
+                $this->warn($output, "The schema file {$state} because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.");
             } elseif ($this->target() !== $this->target) {
                 $this->warn($output, "The schema file was not updated because the connection [{$this->connection}] points to another database now; run phema:dump.");
             } else {
