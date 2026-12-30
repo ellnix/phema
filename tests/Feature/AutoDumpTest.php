@@ -8,6 +8,7 @@ use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Events\DatabaseRefreshed;
 use Illuminate\Database\Events\MigrationEnded;
 use Illuminate\Database\Events\MigrationsEnded;
@@ -29,6 +30,8 @@ use Phema\Dump\Dumper;
 use Phema\PhemaServiceProvider;
 use Phema\Tests\Support\BreakableConfig;
 use Phema\Tests\Support\CommandRunningSeeder;
+use Phema\Tests\Support\FailingExceptionHandler;
+use Phema\Tests\Support\RebuildCommand;
 use Phema\Tests\Support\TestDatabase;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
@@ -633,11 +636,11 @@ it('dumps for a migration run elsewhere that migrates the default connection ins
     });
 });
 
-it('dumps although the migrator failed on another connection in the same command', function () {
+it('keeps the old file when the migrator failed on another connection in the same command', function () {
     autoDumping(function (MigrationRun $run): void {
         $run->migration('000001_posts', creates('posts'));
 
-        [$exit, , $dumps] = command($run, function () use ($run): void {
+        [$exit, $output, $dumps] = command($run, function () use ($run): void {
             Artisan::call('migrate', migratingFrom($run, $run->default->connection));
             DB::connection($run->other->connection)->statement('create table posts (id integer)');
 
@@ -651,7 +654,8 @@ it('dumps although the migrator failed on another connection in the same command
             }
         });
 
-        expect([$exit, $dumps])->toBe([0, 1]);
+        // Every run is counted, wherever it was: in doubt there is no dump.
+        expect([$exit, $dumps])->toBe([0, 0])->and($output)->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.');
     });
 });
 
@@ -1042,5 +1046,95 @@ it('resolves nothing of a dump for a command that does not migrate', function ()
         Artisan::call('env');
 
         expect(app()->resolved(Dumper::class))->toBeFalse();
+    });
+});
+
+it('keeps counting a run whose connection changed its database while it ran', function () {
+    autoDumping(function (MigrationRun $run): void {
+        $run->migration('000001_posts', creates('posts'));
+        $name = $run->default->connection;
+        $key = "database.connections.{$name}.database";
+
+        [, $output, $dumps] = command($run, function () use ($run, $key): void {
+            $migrator = app('migrator');
+            $migrator->getRepository()->createRepository();
+            $migrator->run([$run->directory.'/migrations']);
+            $run->migration('000002_broken', "DB::statement('nonsense');");
+
+            try {
+                $migrator->run([$run->directory.'/migrations']);
+            } catch (QueryException) {
+                // The command carries on.
+            }
+
+            // Starts while the name stands for another database, and puts it back.
+            unlink($run->directory.'/migrations/2024_01_01_000002_broken.php');
+            $original = var_export(config($key), true);
+            $run->migration('000003_restores', 'config(['.var_export($key, true)." => {$original}]);");
+            config([$key => '/elsewhere']);
+            $migrator->run([$run->directory.'/migrations']);
+        });
+
+        expect($dumps)->toBe(0)->and($output)->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.');
+    });
+});
+
+it('does not dump the empty database after a command of the application failed half way through a refresh', function () {
+    autoDumping(function (MigrationRun $run): void {
+        $run->migration('000001_posts', creates('posts'), "Schema::drop('posts');");
+        $run->artisan('migrate');
+        $old = $run->file();
+        app(Kernel::class)->registerCommand(new RebuildCommand);
+
+        [$exit, $output, $dumps] = command($run, function () use ($run): void {
+            Event::listen(MigrationsEnded::class, function (MigrationsEnded $event): void {
+                if ($event->method === 'down') {
+                    throw new RuntimeException('between the halves');
+                }
+            });
+
+            try {
+                Artisan::call('app:rebuild', migratingFrom($run, $run->default->connection));
+            } catch (RuntimeException) {
+                // The command carries on, and succeeds.
+            }
+        });
+
+        expect([$exit, $dumps])->toBe([0, 0])
+            ->and($output)->toContain('The schema file was not updated because a migration or its command failed; run phema:dump.')
+            ->and($run->file())->toBe($old);
+    });
+});
+
+it('dumps after a good migrate that follows a failed one in the same process', function () {
+    autoDumping(function (MigrationRun $run): void {
+        $run->migration('000001_broken', "DB::statement('nonsense');");
+
+        expect(fn () => $run->artisan('migrate'))->toThrow(QueryException::class);
+
+        unlink($run->directory.'/migrations/2024_01_01_000001_broken.php');
+        $run->migration('000002_posts', creates('posts'));
+        [, , $dumps] = $run->artisan('migrate');
+
+        expect($dumps)->toBe(1)->and($run->file())->toContain("Schema::create('posts'");
+    });
+});
+
+it('lets no command break when reporting a mistake fails too', function () {
+    autoDumping(function (MigrationRun $run): void {
+        app()->instance('migrator', new class(app('migration.repository'), app('db'), app('files'), app('events')) extends Migrator
+        {
+            public function getConnection()
+            {
+                throw new RuntimeException('not to be had');
+            }
+        });
+        $handler = new FailingExceptionHandler;
+        app()->instance(ExceptionHandler::class, $handler);
+        $run->migration('000001_posts', creates('posts'));
+
+        [$exit] = $run->artisan('migrate');
+
+        expect($exit)->toBe(0)->and($handler->reported)->toBeGreaterThan(0);
     });
 });

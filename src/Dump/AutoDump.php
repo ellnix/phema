@@ -72,9 +72,7 @@ final class AutoDump
 
     public function migrationsStarted(): void
     {
-        $this->safely(function (): void {
-            $this->unfinished += $this->isDescribed($this->migratorConnection()) ? 1 : 0;
-        });
+        $this->unfinished++;
     }
 
     /** One migration of a run: it stays in the database even if the run fails later. */
@@ -87,11 +85,11 @@ final class AutoDump
 
     public function migrationsEnded(MigrationsEnded $event): void
     {
+        $this->unfinished--;
+
         $this->safely(function () use ($event): void {
-            if ($this->isDescribed($this->migratorConnection())) {
-                $this->unfinished--;
-                $this->changed = $this->changed || ! ($event->options['pretend'] ?? false);
-            }
+            $this->changed = $this->changed
+                || (! ($event->options['pretend'] ?? false) && $this->isDescribed($this->migratorConnection()));
         });
     }
 
@@ -115,7 +113,7 @@ final class AutoDump
     {
         if ($this->command !== $event->input) {
             // migrate:refresh may fail between its halves, when no run is under way.
-            if ($event->exitCode !== 0 && str_starts_with((string) $event->command, 'migrate')) {
+            if ($event->exitCode !== 0 && $this->changed) {
                 $this->unfinished++;
             }
 
