@@ -47,11 +47,18 @@ final readonly class SchemaLoad
     /**
      * Returns false when the guard refused or the load failed; the reason has
      * been printed.
+     *
+     * @param  string  $override  The option that skips the guard in the command that was run.
      */
-    public function run(Connection $connection, PhemaSchema $schema, bool $force, Factory $components): bool
-    {
+    public function run(
+        Connection $connection,
+        PhemaSchema $schema,
+        Factory $components,
+        bool $ignoreTables,
+        string $override = '--force',
+    ): bool {
         try {
-            $beforeTables = $this->guard($connection, $force, $components);
+            $beforeTables = $this->guard($connection, $ignoreTables, $override, $components);
             $beforeRan = $this->ran($connection);
 
             $this->loader->load($connection, $schema);
@@ -92,13 +99,13 @@ final readonly class SchemaLoad
     /**
      * @return list<string>
      */
-    private function guard(Connection $connection, bool $force, Factory $components): array
+    private function guard(Connection $connection, bool $ignoreTables, string $override, Factory $components): array
     {
         $tables = $this->tables($connection);
         $names = array_column($tables, 'schema_qualified_name');
 
-        if (! $force && $tables !== []) {
-            throw new DatabaseNotEmpty($names);
+        if (! $ignoreTables && $tables !== []) {
+            throw new DatabaseNotEmpty($names, $override);
         }
 
         $prefix = $connection->getTablePrefix();

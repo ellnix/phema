@@ -8,6 +8,7 @@ use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
 use Phema\Dump\SchemaFile;
 use RuntimeException;
+use Symfony\Component\Console\Output\OutputInterface;
 
 final class SetupCommand extends Command
 {
@@ -15,7 +16,8 @@ final class SetupCommand extends Command
 
     protected $signature = 'phema:setup
                 {--database= : The database connection to use}
-                {--force : Load even when the database already contains tables, and do not ask in production; nothing is dropped}';
+                {--force : Do not ask in production, and create a missing database without asking}
+                {--ignore-existing-tables : Load even when the database already contains tables; nothing is dropped}';
 
     protected $description = 'Load the PHP schema into the database and run the pending migrations';
 
@@ -29,7 +31,7 @@ final class SetupCommand extends Command
         try {
             $schema = $file->load();
         } catch (RuntimeException $error) {
-            $this->components->error($error->getMessage());
+            $this->components->error($error->getMessage(), OutputInterface::VERBOSITY_QUIET);
 
             return self::FAILURE;
         }
@@ -40,6 +42,8 @@ final class SetupCommand extends Command
             return self::FAILURE;
         }
 
-        return $this->loadAndMigrate($load, $name, $schema, $this->option('force') === true);
+        $ignoreTables = $this->option('ignore-existing-tables') === true;
+
+        return $this->loadAndMigrate($load, $name, $schema, $ignoreTables);
     }
 }

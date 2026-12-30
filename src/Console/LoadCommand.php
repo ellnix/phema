@@ -7,6 +7,7 @@ namespace Phema\Console;
 use Illuminate\Console\Command;
 use Phema\Dump\SchemaFile;
 use RuntimeException;
+use Symfony\Component\Console\Output\OutputInterface;
 
 final class LoadCommand extends Command
 {
@@ -21,14 +22,14 @@ final class LoadCommand extends Command
         try {
             $schema = $file->load();
         } catch (RuntimeException $error) {
-            $this->components->error($error->getMessage());
+            $this->components->error($error->getMessage(), OutputInterface::VERBOSITY_QUIET);
 
             return self::FAILURE;
         }
 
         $connection = $load->connection($load->connectionName($this->option('database')));
 
-        return $load->run($connection, $schema, $this->option('force') === true, $this->components)
+        return $load->run($connection, $schema, $this->components, $this->option('force') === true)
             ? self::SUCCESS
             : self::FAILURE;
     }

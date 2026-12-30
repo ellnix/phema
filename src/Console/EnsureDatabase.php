@@ -6,6 +6,7 @@ namespace Phema\Console;
 
 use Illuminate\Database\Console\Migrations\MigrateCommand;
 use Illuminate\Database\QueryException;
+use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * Offers to create a missing database exactly as migrate does, by running only
@@ -28,7 +29,7 @@ final class EnsureDatabase extends MigrateCommand
         try {
             $this->migrator->usingConnection(is_string($name) ? $name : null, fn () => $this->repositoryExists());
         } catch (QueryException $error) {
-            $this->components->error($error->getPrevious()?->getMessage() ?? $error->getMessage());
+            $this->components->error($error->getPrevious()?->getMessage() ?? $error->getMessage(), OutputInterface::VERBOSITY_QUIET);
 
             return self::FAILURE;
         }

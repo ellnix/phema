@@ -5,8 +5,11 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\PendingCommand;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\SetupApp;
+
+use function Pest\Laravel\artisan;
 
 $plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
 $question = 'Are you sure you want to run this command?';
@@ -29,7 +32,7 @@ foreach ($plan->run as $engine) {
         });
     });
 
-    test("{$engine}: phema:setup changes nothing in a database with tables unless forced, and then drops nothing", function () use ($engine) {
+    test("{$engine}: phema:setup changes nothing in a database with tables unless told to ignore them, and then drops nothing", function () use ($engine) {
         SetupApp::run($engine, function (SetupApp $app): void {
             $database = $app->database();
             SetupApp::precious($database);
@@ -38,12 +41,15 @@ foreach ($plan->run as $engine) {
             $output = Artisan::output();
 
             expect($exit)->toBe(1)
-                ->and($output)->toContain('Phema will not load into a database')->toContain('--force')
+                ->and($output)->toContain('Phema will not load into a database')->toContain('Use --ignore-existing-tables')
                 ->and(SetupApp::schema($database)->hasTable('load_parents'))->toBeFalse()
                 ->and(SetupApp::schema($database)->hasTable('later'))->toBeFalse()
                 ->and(SetupApp::schema($database)->hasTable('migrations'))->toBeFalse();
 
-            expect(Artisan::call('phema:setup', ['--database' => $database->connection, '--force' => true]))->toBe(0)
+            expect(Artisan::call('phema:setup', ['--database' => $database->connection, '--force' => true]))->toBe(1)
+                ->and(SetupApp::schema($database)->hasTable('load_parents'))->toBeFalse();
+
+            expect(Artisan::call('phema:setup', ['--database' => $database->connection, '--ignore-existing-tables' => true]))->toBe(0)
                 ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep')
                 ->and(SetupApp::schema($database)->hasTable('load_parents'))->toBeTrue()
                 ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
@@ -174,7 +180,7 @@ foreach ($plan->run as $engine) {
             $database = $app->database();
             SetupApp::precious($database, 'load_children');
 
-            $exit = Artisan::call('phema:setup', ['--database' => $database->connection, '--force' => true]);
+            $exit = Artisan::call('phema:setup', ['--database' => $database->connection, '--ignore-existing-tables' => true]);
             $output = Artisan::output();
 
             expect($exit)->toBe(1)
@@ -216,6 +222,58 @@ foreach ($plan->run as $engine) {
                 ->and(SetupApp::schema($database)->hasTable('from_dump'))->toBeFalse()
                 ->and(SetupApp::schema($database)->hasTable('only_table'))->toBeTrue()
                 ->and(SetupApp::batches($database))->toBe([SetupApp::PENDING => 1]);
+        });
+    });
+}
+
+foreach ($plan->run as $engine) {
+    test("{$engine}: --force and --ignore-existing-tables each answer only their own question in production", function () use ($engine, $question) {
+        SetupApp::run($engine, function (SetupApp $app) use ($question): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+            SetupApp::production();
+            $setup = fn (array $options): int => Artisan::call('phema:setup', [
+                '--database' => $database->connection,
+                '--no-interaction' => true,
+                ...$options,
+            ]);
+            $unchanged = fn (): bool => ! SetupApp::schema($database)->hasTable('load_parents')
+                && ! SetupApp::schema($database)->hasTable('migrations');
+
+            expect($setup(['--force' => true]))->toBe(1)
+                ->and(Artisan::output())->toContain('Use --ignore-existing-tables')
+                ->and($unchanged())->toBeTrue()
+                ->and($setup(['--ignore-existing-tables' => true]))->toBe(1)
+                ->and($unchanged())->toBeTrue();
+
+            $pending = artisan('phema:setup', ['--database' => $database->connection, '--ignore-existing-tables' => true]);
+            assert($pending instanceof PendingCommand);
+            $pending
+                ->expectsConfirmation($question, 'no')
+                ->assertExitCode(1);
+            expect($unchanged())->toBeTrue();
+
+            expect($setup(['--force' => true, '--ignore-existing-tables' => true]))->toBe(0)
+                ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep')
+                ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+        });
+    });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('--ignore-existing-tables does not create a missing database without asking', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            DB::purge($database->connection);
+            Engines::dropDatabase($database->engine, $database->name);
+
+            $exit = Artisan::call('phema:setup', [
+                '--database' => $database->connection,
+                '--ignore-existing-tables' => true,
+                '--no-interaction' => true,
+            ]);
+
+            expect($exit)->toBe(1)->and(is_file(Engines::sqliteDatabasePath($database->name)))->toBeFalse();
         });
     });
 }

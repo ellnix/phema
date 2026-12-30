@@ -32,13 +32,13 @@ One case does the opposite and writes the file. If a command of your own runs `m
 
 ## Setting up a database
 
-`phema:setup` loads the schema file and then runs `migrate`. It never drops anything, and stops if the database already has tables; `--force` loads anyway. Like `migrate`, it offers to create a missing database.
+`phema:setup` loads the schema file and then runs `migrate`. It never drops anything, and stops if the database already has tables; `--ignore-existing-tables` loads anyway. Like `migrate`, it offers to create a missing database.
 
 `phema:setup:fresh` drops all tables first, as `migrate:fresh` does, with `--drop-views` and `--drop-types` (PostgreSQL only). It drops every table of the connection, including those without its prefix, on PostgreSQL in every schema of the `search_path` together with whatever depends on them, and on SQLite everything in the database file.
 
 Before it drops anything it prints the server's answer about what will be dropped, also with `--quiet`. It refuses, without dropping, when it cannot be sure: the schema file is unusable, the load would go to another database or schema than the wipe, a relative SQLite path is run from outside the application, a SQLite database in WAL mode is in use, or `DB::prohibitDestructiveCommands()` is on. If the load fails after the wipe, the old tables are gone.
 
-Both take `--database`, ask for confirmation in production (when `APP_ENV` is exactly `production`) and take `--force` to skip the question. In `phema:setup`, that same `--force` also loads into a database that has tables.
+Both take `--database`, ask for confirmation in production (when `APP_ENV` is exactly `production`) and take `--force` to skip the question, which also creates a missing database without asking. `--force` never skips the check for existing tables.
 
 Neither loads Laravel's own `database/schema/*.sql` dump.
 
