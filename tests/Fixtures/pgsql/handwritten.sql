@@ -20,6 +20,11 @@ create index customers_search on "Customers" using gin (to_tsvector('german', no
 comment on index "Customers_Order" is 'not preserved';
 comment on constraint a_kind on "Customers" is 'not preserved';
 
+create table copies (
+    original varchar,
+    copy varchar generated always as (original) stored
+);
+
 create table lines (
     customer bigint,
     number integer,

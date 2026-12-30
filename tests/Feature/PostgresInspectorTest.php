@@ -276,6 +276,14 @@ it('reports what the model cannot hold', function (string $sql, array $keys) {
         "create table t (a varchar, \"B\" varchar, c text generated always as (upper(a) || 'x') stored, d text generated always as (\"B\"::text) stored)",
         ['column:t.c', 'column:t.d'],
     ],
+    'generated columns that the server casts differently' => [
+        "create table t (d varchar, k int,
+            a varchar generated always as (coalesce(d, 'x')) stored,
+            b text generated always as (case when k > 1 then d else 'n' end) stored,
+            c varchar generated always as (greatest(d, 'b')) stored,
+            same varchar generated always as (d) stored)",
+        ['column:t.a', 'column:t.b', 'column:t.c'],
+    ],
     'a type of another schema that prints like a builtin one' => [
         'create schema other; create domain other.uuid as text; create table t (a other.uuid); set search_path = public, other, pg_catalog',
         ['column:t.a'],
@@ -416,6 +424,14 @@ it('accepts expressions that loading can evaluate', function () {
         );
         SQL))->toBe([]);
 });
+
+it('names the setting when the connection does not speak UTF-8', function () {
+    $database = Postgres::database('create table t ("ü" integer primary key, b text default \'ö\')');
+    config(["database.connections.{$database->connection}.charset" => 'latin1']);
+    DB::purge($database->connection);
+
+    (new PostgresInspector)->problems(Postgres::connection($database));
+})->throws(RuntimeException::class, 'client_encoding');
 
 it('says why, once for each key', function () {
     $connection = Postgres::connection(Postgres::database('create table t (a int); create index i on t (a desc) where a > 0'));

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phema\Read;
 
 use Illuminate\Database\Connection;
+use JsonException;
 use Phema\Model\Index;
 use Phema\Model\Problem;
 use RuntimeException;
@@ -194,6 +195,7 @@ final class PostgresInspector implements Inspector
         $sequences = $this->sequences($connection);
         [$uses, $users] = $this->sequenceUses($connection);
         $dependencies = $this->dependencies($connection);
+        $reads = $this->columnsRead($connection);
         $used = [];
         $facts = [];
 
@@ -272,12 +274,12 @@ final class PostgresInspector implements Inspector
                     }
                 }
 
-                if ($column->generation !== '') {
-                    foreach ($ofTable as $other) {
-                        // It is written as text, and then the server drops this cast.
-                        if ($other->type === 'character varying' && str_contains((string) $column->expression, "({$other->quoted})::text")) {
-                            $problem("computes from {$other->name}, a varchar without a length, which is written as text and would change the expression");
-                        }
+                // It is written as text, and then the server adds and drops casts around it.
+                foreach ($column->generation === '' ? [] : $reads[$key] ?? [] as $other) {
+                    $read = $ofTable[$other] ?? null;
+
+                    if ($read?->type === 'character varying' && $column->expression !== $read->quoted) {
+                        $problem("computes from {$read->name}, a varchar without a length, which is written as text and would change the expression");
                     }
                 }
 
@@ -485,6 +487,31 @@ final class PostgresInspector implements Inspector
         }
 
         return $dependencies;
+    }
+
+    /**
+     * Which columns of its table a generated column computes from.
+     *
+     * @return array<string, list<int>> Column numbers by column.
+     */
+    private function columnsRead(Connection $connection): array
+    {
+        /** @var list<object{column: string, read: int}> $rows */
+        $rows = $this->select($connection, self::TABLES.'select distinct f.adrelid::text || \'.\' || f.adnum::text as "column", u.refobjsubid as read '
+            .'from tables t join pg_attrdef f on f.adrelid = t.oid '
+            .'join pg_attribute a on a.attrelid = f.adrelid and a.attnum = f.adnum and a.attgenerated <> \'\' '
+            .'join pg_depend u on (u.classid = \'pg_attrdef\'::regclass and u.objid = f.oid) '
+            .'or (u.classid = \'pg_class\'::regclass and u.objid = f.adrelid and u.objsubid = f.adnum) '
+            .'where u.refclassid = \'pg_class\'::regclass and u.refobjid = f.adrelid and u.refobjsubid not in (0, f.adnum) '
+            .'order by 1, 2');
+
+        $reads = [];
+
+        foreach ($rows as $row) {
+            $reads[$row->column][] = $row->read;
+        }
+
+        return $reads;
     }
 
     /**
@@ -1081,6 +1108,10 @@ final class PostgresInspector implements Inspector
             $connection->rollBack();
         }
 
-        return array_map(fn (object $row): mixed => json_decode($row->result, flags: JSON_THROW_ON_ERROR), $rows);
+        try {
+            return array_map(fn (object $row): mixed => json_decode($row->result, flags: JSON_THROW_ON_ERROR), $rows);
+        } catch (JsonException $exception) {
+            throw new RuntimeException('PostgreSQL sent text that is not UTF-8: set the connection\'s "charset" (client_encoding) to utf8.', previous: $exception);
+        }
     }
 }
