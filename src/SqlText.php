@@ -17,6 +17,12 @@ final class SqlText
 
     private const string WORD = '~\G[A-Za-z_\x80-\xff][A-Za-z0-9_$\x80-\xff]*+~';
 
+    /** All but tab, line feed, vertical tab, form feed and carriage return; DEL included. */
+    private const string CONTROL = '/[\x00-\x08\x0E-\x1F\x7F]/';
+
+    /** SQLite does not take a vertical tab for a space either. */
+    private const string SQLITE_CONTROL = '/[\x00-\x08\x0B\x0E-\x1F\x7F]/';
+
     private const array DRIVERS = ['mysql', 'mariadb', 'pgsql', 'sqlite'];
 
     /**
@@ -39,7 +45,8 @@ final class SqlText
         if (preg_match('//u', $sql) !== 1) {
             return 'has bytes that are not UTF-8';
         }
-        $depth = 0;
+        // What closes each parenthesis, and on PostgreSQL each bracket, that is open.
+        $closers = [];
         $escapeString = false;
 
         foreach (self::tokens($sql, $driver) as ['kind' => $kind, 'text' => $text, 'open' => $open]) {
@@ -49,6 +56,16 @@ final class SqlText
                     'quoted' => 'leaves a quoted name open, or one that reads differently with ANSI_QUOTES',
                     default => 'leaves a string open',
                 };
+            }
+
+            // Servers disagree about these, and with this reader, on what they are.
+            if (($kind === 'space' || $kind === 'punct') && preg_match($driver === 'sqlite' ? self::SQLITE_CONTROL : self::CONTROL, $text) === 1) {
+                return 'has a control character outside a string';
+            }
+
+            // SQLite takes a byte order mark for a space.
+            if ($driver === 'sqlite' && $kind === 'word' && str_contains($text, "\u{FEFF}")) {
+                return 'has a byte order mark outside a string';
             }
 
             if ($kind === 'space') {
@@ -87,17 +104,21 @@ final class SqlText
             }
 
             if ($text === '(') {
-                $depth++;
-            } elseif ($text === ')' && --$depth < 0) {
-                return 'closes a parenthesis that it did not open';
+                $closers[] = ')';
+            } elseif ($text === '[' && $driver === 'pgsql') {
+                $closers[] = ']';
+            } elseif ($text === ')' || ($text === ']' && $driver === 'pgsql')) {
+                if (array_pop($closers) !== $text) {
+                    return 'closes a parenthesis or bracket that it did not open';
+                }
             } elseif ($text === ';') {
                 return 'has a ";" outside a string';
-            } elseif ($text === ',' && $depth === 0) {
+            } elseif ($text === ',' && $closers === []) {
                 return 'has a "," outside parentheses';
             }
         }
 
-        return $depth === 0 ? null : 'leaves a parenthesis open';
+        return $closers === [] ? null : 'leaves a parenthesis or bracket open';
     }
 
     /**
@@ -119,6 +140,12 @@ final class SqlText
         ));
         $kinds = array_column($tokens, 'kind');
         $first = $tokens[0]['text'] ?? '';
+
+        // SQLite takes a word or quoted name that stands alone for a string, and in parentheses for a
+        // column. One token cannot say more than a value.
+        if ($driver === 'sqlite' && ($kinds === ['word'] || $kinds === ['quoted'])) {
+            return true;
+        }
 
         if ($first === '(') {
             $depth = 0;
@@ -194,12 +221,11 @@ final class SqlText
             $next = $sql[$at + 1] ?? '';
             $open = false;
 
-            if (ctype_space($char)) {
+            if (str_contains(" \t\n\r\f\v", $char)) {
                 $kind = 'space';
                 $end = $at + strspn($sql, " \t\n\r\f\v", $at);
             } elseif (($mysql && $char === '#')
-                // MySQL needs a space or control character after the dashes.
-                || ($char === '-' && $next === '-' && (! $mysql || ($sql[$at + 2] ?? ' ') <= ' '))) {
+                || ($char === '-' && $next === '-' && (! $mysql || self::startsMySqlComment($sql[$at + 2] ?? ' ')))) {
                 $kind = 'comment';
                 $end = $at + strcspn($sql, $driver === 'pgsql' ? "\r\n" : "\n", $at);
                 $open = $end === $length;
@@ -249,6 +275,15 @@ final class SqlText
         }
 
         return $tokens;
+    }
+
+    /**
+     * After "--", MySQL and MariaDB want a space, a control character or DEL,
+     * and NUL is none of them.
+     */
+    private static function startsMySqlComment(string $next): bool
+    {
+        return ($next > "\0" && $next <= ' ') || $next === "\x7F";
     }
 
     /**

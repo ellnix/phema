@@ -67,3 +67,58 @@ it('knows which values stay between their quotes', function (string $value, stri
     'a backslash at the end' => ['a\\', 'pgsql sqlite sqlsrv'],
     'a NUL byte' => ["a\0b", 'mysql mariadb'],
 ]);
+
+it('knows which bytes make "--" a comment on MySQL and MariaDB', function (string $driver) {
+    foreach (range(0, 127) as $byte) {
+        $tokens = SqlText::tokens('1 --'.chr($byte)."x\n", $driver);
+        $comment = array_filter($tokens, fn (array $token): bool => $token['offset'] === 2 && $token['kind'] === 'comment') !== [];
+
+        expect($comment)->toBe(($byte >= 1 && $byte <= 32) || $byte === 127, sprintf('%02X', $byte));
+    }
+})->with(['mysql', 'mariadb']);
+
+it('refuses a control character outside a string, and keeps it inside one', function (string $driver) {
+    $space = $driver === 'sqlite' ? [9, 10, 12, 13] : [9, 10, 11, 12, 13];
+
+    foreach ([...range(0, 31), 127] as $byte) {
+        $char = chr($byte);
+        $label = sprintf('%02X', $byte);
+
+        expect(SqlText::refusal("(1{$char}+ 1)", $driver) === null)->toBe(in_array($byte, $space, true), "outside, {$label}");
+
+        // A NUL would cut the statement off on PostgreSQL and SQLite.
+        expect(SqlText::refusal("'a{$char}b'", $driver) === null)
+            ->toBe($byte !== 0 || $driver === 'mysql' || $driver === 'mariadb', "inside, {$label}");
+    }
+})->with(['mysql', 'mariadb', 'pgsql', 'sqlite']);
+
+it('pairs square brackets like parentheses on PostgreSQL', function (string $sql, bool $accepted) {
+    expect(SqlText::refusal($sql, 'pgsql') === null)->toBe($accepted, $sql);
+})->with([
+    ["ARRAY['a'::text, 'b'::text]", true],
+    ["array_to_string(ARRAY['a', 'b'], ',')", true],
+    ['(ARRAY[1, 2])[1]', true],
+    ['ARRAY[ARRAY[1, 2], ARRAY[3, 4]]', true],
+    ["'{a,b}'::text[]", true],
+    ['ARRAY[1)', false],
+    ['(1]', false],
+    ['(ARRAY[1)]', false],
+    ['ARRAY[(1])', false],
+    ['ARRAY[1', false],
+    ['1]', false],
+    ['ARRAY[1]]', false],
+    ['1], (2', false],
+    ['ARRAY[1; 2]', false],
+    ['ARRAY[1], 2', false],
+]);
+
+it('keeps brackets out of an expression on MySQL and MariaDB, and takes them for a name on SQLite', function () {
+    expect(SqlText::refusal('ARRAY[1]', 'mysql'))->not->toBeNull()
+        ->and(SqlText::refusal('ARRAY[1]', 'mariadb'))->not->toBeNull()
+        ->and(SqlText::refusal('[a)]', 'sqlite'))->toBeNull()
+        ->and(SqlText::isBareDefault("ARRAY['a']", 'pgsql'))->toBeFalse();
+});
+
+it('leaves a lone word or quoted name of SQLite bare, which parentheses would read as a column', function (string $sql) {
+    expect([SqlText::isBareDefault($sql, 'sqlite'), SqlText::isBareDefault("{$sql} /* note */", 'sqlite')])->toBe([true, true]);
+})->with(['abc', '"abc"', '`abc`', '[abc]', "'abc'"]);

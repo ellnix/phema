@@ -211,6 +211,7 @@ foreach ($plan->run as $engine) {
         'references' => "lower('x') references p (k)",
         'collate' => "'a' collate utf8mb4_bin",
         'not null' => "lower('x') not null",
+        'a comment that DEL starts' => "1 --\x7F ((\n) check (z = 0)) --\x7F",
         'a check split elsewhere' => "('\\' || ') check (1 = 0 and \"' || 1 /*\" <> 'q' /* */)",
     ])->with(['native prepares' => false, 'emulated prepares' => true]);
 
@@ -302,6 +303,27 @@ foreach ($plan->run as $engine) {
 
             expect($failure)->toContain('[c]', 'CURRENT_TIMESTAMP')
                 ->and($connection->getSchemaBuilder()->hasTable('t'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+foreach (array_intersect(['pgsql'], $plan->run) as $engine) {
+    // How PostgreSQL prints an array, with commas that no parenthesis holds.
+    it("loads an array default on {$engine}", function () use ($engine) {
+        $database = TestDatabase::fresh($engine, 'a');
+
+        try {
+            $connection = DB::connection($database->connection);
+            $failure = expressionLoad($connection, function (Blueprint $table) {
+                $table->integer('k');
+                $table->string('c', 40)->default(expression("array_to_string(ARRAY['a'::text, 'b'::text], ',')"));
+            });
+            $connection->table('t')->insert(['k' => 1]);
+
+            expect($failure)->toBeNull()
+                ->and($connection->table('t')->value('c'))->toBe('a,b');
         } finally {
             TestDatabase::dropAll([$database]);
         }
