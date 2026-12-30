@@ -40,7 +40,7 @@ Before it drops anything it prints the server's answer about what will be droppe
 
 Both take `--database`, ask for confirmation in production (only when `APP_ENV` is exactly `production`) and take `--force` to skip the question, which also creates a missing database without asking. `--force` never skips the check for existing tables.
 
-`phema:setup` refuses a connection that can reach more than one server, or such a `::read` connection, too. Several `read` servers beside one `write` server are fine, but on Laravel 12 the database has to exist on the read server as well.
+`phema:setup` refuses a connection that can reach more than one server, or such a `::read` connection, too. Several `read` servers beside one `write` server are fine, but on Laravel 12 the database must also exist on the read server; where it does not yet, create it on the write server and use `--database=name::write`.
 
 Neither loads Laravel's own `database/schema/*.sql` dump.
 

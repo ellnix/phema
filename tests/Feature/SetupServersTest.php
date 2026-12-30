@@ -170,6 +170,23 @@ foreach ($plan->run as $engine) {
     });
 }
 
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('the journal mode is that of the SQLite file written to, not of the one read', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a');
+            $replica = $app->database('b');
+            DB::connection($database->connection)->statement('pragma journal_mode = wal');
+            reconfigure($database, ['read' => place($replica), 'write' => place($database)]);
+
+            expect(Artisan::call('phema:setup:fresh', ['--database' => $database->connection]))->toBe(0);
+
+            reconfigure($database, ['read' => null, 'write' => null]);
+            expect(DB::connection($database->connection)->scalar('pragma journal_mode'))->toBe('wal')
+                ->and(DB::connection($replica->connection)->scalar('pragma journal_mode'))->not->toBe('wal');
+        });
+    });
+}
+
 foreach (Engines::only('pgsql')->run as $engine) {
     test('the setup commands see several direct hosts when the driver comes from the url', function () use ($engine) {
         SetupApp::run($engine, function (SetupApp $app): void {
