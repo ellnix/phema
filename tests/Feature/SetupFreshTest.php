@@ -3,11 +3,13 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\SetupApp;
+use Phema\Tests\Support\TestDatabase;
 
 $plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
 $question = 'Are you sure you want to run this command?';
@@ -441,6 +443,104 @@ if ((new ReflectionClass(Connection::class))->hasMethod('hasDirectConnection')) 
             });
         });
     }
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    // A database as a killed process leaves it: the table is only in the WAL file.
+    $killed = function (SetupApp $app, TestDatabase $database): string {
+        $path = Engines::sqliteDatabasePath($database->name);
+        $source = $app->file('wal/source.sqlite', '');
+        $writer = new PDO("sqlite:{$source}");
+        $writer->exec('pragma journal_mode = wal');
+        $writer->exec('pragma wal_autocheckpoint = 0');
+        $writer->exec('create table old_table (id integer)');
+        DB::purge($database->connection);
+        copy($source, $path);
+        copy("{$source}-wal", "{$path}-wal");
+
+        return $path;
+    };
+
+    test('phema:setup:fresh leaves no table behind in a SQLite WAL file', function () use ($engine, $killed) {
+        SetupApp::run($engine, function (SetupApp $app) use ($killed): void {
+            $database = $app->database();
+            $killed($app, $database);
+
+            expect(Artisan::call('phema:setup:fresh', ['--database' => $database->connection]))->toBe(0)
+                ->and(SetupApp::schema($database)->hasTable('old_table'))->toBeFalse()
+                ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+        });
+    });
+
+    test('phema:setup:fresh drops nothing while another connection has a SQLite WAL database open', function () use ($engine, $killed) {
+        SetupApp::run($engine, function (SetupApp $app) use ($killed): void {
+            $database = $app->database();
+            $path = $killed($app, $database);
+            $other = new PDO("sqlite:{$path}");
+            $other->query('select * from old_table');
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)->and($output)->toContain('Nothing was dropped');
+
+            $tables = $other->query('select name from sqlite_master');
+            assert($tables !== false);
+            expect($tables->fetchAll(PDO::FETCH_COLUMN))->toBe(['old_table']);
+        });
+    });
+
+    test('phema:setup:fresh refuses a SQLite URI before dropping anything', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+            $uri = 'file:'.Engines::sqliteDatabasePath($database->name);
+            config(["database.connections.{$database->connection}.database" => $uri]);
+            DB::purge($database->connection);
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)->and($output)->toContain('Configure a plain path. Nothing was dropped');
+        });
+    });
+}
+
+foreach (Engines::only('mysql', 'mariadb', 'pgsql')->run as $engine) {
+    test("{$engine}: phema:setup:fresh loads nothing when a table is left after the wipe", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+            // Stands for another process that creates a table while this one wipes.
+            DB::listen(function (QueryExecuted $query) use ($database): void {
+                if (str_starts_with($query->sql, 'drop table')) {
+                    DB::connection($database->connection)->statement('create table straggler (id integer)');
+                }
+            });
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('straggler')->toContain('nothing was loaded')
+                ->and(SetupApp::schema($database)->hasTable('load_parents'))->toBeFalse();
+        });
+    });
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('phema:setup:fresh says which tables and views db:wipe leaves', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection, '--drop-views' => true]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(0)
+                ->and($output)->toContain('not [spatial_ref_sys]')
+                ->and($output)->toContain('every view there, but no materialized view');
+        });
+    });
 }
 
 foreach ($plan->skip as $engine => $reason) {

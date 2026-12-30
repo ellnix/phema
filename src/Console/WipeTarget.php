@@ -8,6 +8,8 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\QueryException;
 use InvalidArgumentException;
+use Phema\Read\ExtensionTables;
+use Throwable;
 
 /**
  * What db:wipe is about to drop, so that it can be said truthfully first and
@@ -47,6 +49,10 @@ final readonly class WipeTarget
 
         if ($this->connection->getDriverName() !== 'sqlite' || $database === ':memory:' || str_contains($database, 'mode=memory')) {
             return null;
+        }
+
+        if (str_starts_with($database, 'file:')) {
+            return "Laravel cannot empty the SQLite URI [{$database}]. Configure a plain path.";
         }
 
         // Laravel opens a relative path here or under the application, but empties it here.
@@ -161,6 +167,30 @@ final readonly class WipeTarget
     }
 
     /**
+     * Why a SQLite file cannot be emptied now. Truncating it under another
+     * connection, or beside a WAL file, can leave or bring back the old tables,
+     * so WAL is turned off first, which only works for the sole user.
+     */
+    public function claim(): ?string
+    {
+        if (! $this->isSqliteFile()) {
+            return null;
+        }
+
+        try {
+            $mode = $this->connection->scalar('pragma journal_mode', [], false);
+
+            if ($mode === 'wal') {
+                $mode = $this->connection->scalar('pragma journal_mode = delete', [], false);
+            }
+        } catch (Throwable $error) {
+            return 'The SQLite database cannot be emptied safely: '.($error->getPrevious()?->getMessage() ?? $error->getMessage());
+        }
+
+        return $mode === 'wal' ? 'The SQLite database is in use.' : null;
+    }
+
+    /**
      * @return list<string> What will be dropped, one kind each.
      */
     public function scope(bool $views, bool $types): array
@@ -172,14 +202,50 @@ final readonly class WipeTarget
                 : ['every table and trigger', ...($views ? ['every view'] : [])],
             'pgsql' => [
                 sprintf(
-                    'every table in the search_path [%s], and whatever depends on one',
+                    'every table in the search_path [%s], and whatever depends on one; not [%s]',
                     implode(', ', $this->schemas()),
+                    implode(', ', $this->kept()),
                 ),
-                ...($views ? ['every view there'] : []),
+                ...($views ? ['every view there, but no materialized view'] : []),
                 ...($types ? ['every type and domain there'] : []),
             ],
             default => ['every table', ...($views ? ['every view'] : [])],
         };
+    }
+
+    /**
+     * What should be gone and is not.
+     *
+     * @return list<string>
+     */
+    public function leftovers(bool $views, ExtensionTables $extensionTables): array
+    {
+        $schema = match ($this->connection->getDriverName()) {
+            'sqlite' => 'main',
+            'pgsql' => $this->schemas(),
+            'mysql', 'mariadb' => $this->connection->getDatabaseName(),
+            default => null,
+        };
+        $builder = $this->connection->getSchemaBuilder();
+        $allowed = [...$extensionTables->in($this->connection), ...$this->kept()];
+        $left = [];
+
+        foreach ($builder->getTables($schema) as $table) {
+            if (array_intersect([$table['name'], $table['schema_qualified_name']], $allowed) === []) {
+                $left[] = $table['schema_qualified_name'];
+            }
+        }
+
+        if ($views || $this->isSqliteFile()) {
+            foreach ($builder->getViews($schema) as $view) {
+                // Extensions such as PostGIS own views that no wipe can drop.
+                if ($this->connection->getDriverName() !== 'pgsql') {
+                    $left[] = $view['schema_qualified_name'];
+                }
+            }
+        }
+
+        return $left;
     }
 
     private function isSqliteFile(): bool
@@ -196,5 +262,19 @@ final readonly class WipeTarget
     private function schemas(): array
     {
         return array_values(array_filter($this->connection->getSchemaBuilder()->getCurrentSchemaListing() ?? [], is_string(...)));
+    }
+
+    /**
+     * The tables db:wipe leaves alone, which only PostgreSQL has.
+     *
+     * @return list<string>
+     */
+    private function kept(): array
+    {
+        if ($this->connection->getDriverName() !== 'pgsql') {
+            return [];
+        }
+
+        return array_values(array_filter((array) ($this->connection->getConfig('dont_drop') ?? ['spatial_ref_sys']), is_string(...)));
     }
 }

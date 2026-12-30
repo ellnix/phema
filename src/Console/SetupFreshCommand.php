@@ -7,9 +7,11 @@ namespace Phema\Console;
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
 use Illuminate\Database\DatabaseManager;
+use Illuminate\Database\QueryException;
 use Phema\Dump\SchemaFile;
 use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
+use Phema\Read\ExtensionTables;
 use RuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -31,6 +33,7 @@ final class SetupFreshCommand extends Command
         SchemaLoad $load,
         Loader $loader,
         DatabaseManager $databases,
+        ExtensionTables $extensionTables,
     ): int {
         // Everything that can be known to fail is checked before anything is dropped.
         try {
@@ -79,6 +82,12 @@ final class SetupFreshCommand extends Command
             return $this->refuse("{$mismatch} Nothing was dropped.");
         }
 
+        $claim = $target->claim();
+
+        if ($claim !== null) {
+            return $this->refuse("{$claim} Nothing was dropped.");
+        }
+
         $wiped = $this->call('db:wipe', array_filter([
             '--database' => $name,
             '--drop-views' => $this->option('drop-views'),
@@ -88,6 +97,19 @@ final class SetupFreshCommand extends Command
 
         if ($wiped !== self::SUCCESS) {
             return self::FAILURE;
+        }
+
+        try {
+            $left = WipeTarget::of($databases, $name)->leftovers((bool) $this->option('drop-views'), $extensionTables);
+        } catch (QueryException $error) {
+            return $this->refuse('Phema could not verify the wipe, so nothing was loaded: '.($error->getPrevious()?->getMessage() ?? $error->getMessage()));
+        }
+
+        if ($left !== []) {
+            return $this->refuse(
+                'db:wipe reported success but left ['.implode(', ', array_slice($left, 0, 5)).'], so nothing was loaded. '
+                .'Close whatever else uses the database and try again.'
+            );
         }
 
         // Forced past the guard: what db:wipe keeps, such as "dont_drop" tables, stays.
