@@ -19,11 +19,16 @@ trait SetsUpDatabase
         ])) === self::SUCCESS;
     }
 
-    private function loadAndMigrate(SchemaLoad $load, string $name, PhemaSchema $schema, bool $ignoreTables): int
-    {
+    private function loadAndMigrate(
+        SchemaLoad $load,
+        string $name,
+        PhemaSchema $schema,
+        bool $ignoreTables,
+        bool $afterWipe = false,
+    ): int {
         $connection = $load->connection($name);
 
-        if (! $load->run($connection, $schema, $this->components, $ignoreTables, '--ignore-existing-tables')) {
+        if (! $load->run($connection, $schema, $this->components, $ignoreTables, '--ignore-existing-tables', $afterWipe)) {
             return self::FAILURE;
         }
 

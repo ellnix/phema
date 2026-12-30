@@ -6,6 +6,7 @@ namespace Phema\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Console\Migrations\FreshCommand;
 use Illuminate\Database\Console\WipeCommand;
 use Illuminate\Database\DatabaseManager;
@@ -19,6 +20,7 @@ use ReflectionProperty;
 use RuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
+use Throwable;
 
 final class SetupFreshCommand extends Command
 {
@@ -31,6 +33,9 @@ final class SetupFreshCommand extends Command
                 {--force : Drop without asking in production}';
 
     protected $description = 'Drop all tables, load the PHP schema and run the pending migrations';
+
+    /** Whether db:wipe has been seen to empty the database. */
+    private bool $dropped = false;
 
     public function handle(
         SchemaFile $file,
@@ -105,14 +110,20 @@ final class SetupFreshCommand extends Command
             return $this->refuse("{$claim} Nothing was dropped.");
         }
 
-        $status = self::FAILURE;
+        $this->dropped = false;
 
+        // Rendered here rather than by the kernel, so that what was lost comes last.
         try {
             $status = $this->wipeAndLoad($load, $databases, $extensionTables, $name, $schema);
-        } finally {
-            if ($status !== self::SUCCESS) {
-                $this->reportWhatIsLeft($databases, $extensionTables, $name);
-            }
+        } catch (Throwable $error) {
+            $handler = $this->laravel->make(ExceptionHandler::class);
+            $handler->report($error);
+            $handler->renderForConsole($this->output, $error);
+            $status = self::FAILURE;
+        }
+
+        if ($status !== self::SUCCESS) {
+            $this->reportWhatIsLeft($databases, $extensionTables, $name);
         }
 
         return $status;
@@ -150,7 +161,9 @@ final class SetupFreshCommand extends Command
         }
 
         // Forced past the guard: what db:wipe keeps, such as "dont_drop" tables, stays.
-        return $this->loadAndMigrate($load, $name, $schema, true);
+        $this->dropped = true;
+
+        return $this->loadAndMigrate($load, $name, $schema, true, afterWipe: true);
     }
 
     /**
@@ -164,13 +177,15 @@ final class SetupFreshCommand extends Command
             $left = $count === 0
                 ? 'It has no tables now.'
                 : "It has {$count} ".($count === 1 ? 'table' : 'tables').' now ['.implode(', ', array_slice($tables, 0, 5)).($count > 5 ? ', ...' : '').'].';
-        } catch (QueryException) {
+        } catch (Throwable) {
             $left = 'What it holds now could not be read.';
         }
 
+        $lost = $this->dropped ? 'the old tables were dropped' : 'the old tables may have been dropped';
+
         $this->components->error(OutputFormatter::escape(
-            "phema:setup:fresh failed after wiping the [{$name}] connection: what it held before may be gone. {$left} "
-            .'Fix the cause above before running it again.'
+            "phema:setup:fresh failed on the [{$name}] connection after the wipe began: {$lost}. {$left} "
+            .'Restore from a backup if you need that data. Running the command again will not help until the cause above is fixed.'
         ), OutputInterface::VERBOSITY_QUIET);
     }
 

@@ -576,12 +576,40 @@ foreach ($plan->run as $engine) {
 
             expect($exit)->toBe(1)
                 ->and($output)->toContain('Phema could not load table')
-                ->toContain('failed after wiping')
+                ->toContain('the old tables were dropped')
+                ->toContain('Restore from a backup')
                 ->toContain($database->engine === 'mysql' || $database->engine === 'mariadb' ? 'It has 1 table now [' : 'It has no tables now')
                 // The scope is shown however quiet the command is.
                 ->toContain('This will drop')
                 ->toContain('Tables Phema did not create are included, and those without the [app_] prefix.')
-                ->and($output)->not->toContain('Dropped all tables');
+                ->and(str_contains($output, 'Dropped all tables'))->toBeFalse()
+                // The load's own advice would be to run this very command.
+                ->and(str_contains($output, 'use it to start over'))->toBeFalse();
+        });
+    });
+
+    test("{$engine}: phema:setup:fresh ends with what the wipe cost when a migration throws", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+            $app->file('migrations/2024_03_01_000000_broken.php', <<<'PHP'
+                <?php
+
+                return new class extends Illuminate\Database\Migrations\Migration
+                {
+                    public function up(): void
+                    {
+                        throw new RuntimeException('Broken migration.');
+                    }
+                };
+                PHP);
+
+            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection, '--quiet' => true]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('Broken migration.')->toContain('the old tables were dropped')
+                ->and((int) strpos($output, 'the old tables were dropped'))->toBeGreaterThan((int) strpos($output, 'Broken migration.'));
         });
     });
 
@@ -667,7 +695,7 @@ foreach (Engines::only('pgsql')->run as $engine) {
             expect($exit)->toBe(1)
                 ->and($output)->toContain('current_schema() is null')
                 ->and(str_contains($output, 'Dropped all tables'))->toBeFalse()
-                ->and(str_contains($output, 'failed after wiping'))->toBeFalse();
+                ->and(str_contains($output, 'after the wipe began'))->toBeFalse();
         });
     });
 }

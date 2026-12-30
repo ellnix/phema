@@ -49,6 +49,7 @@ final readonly class SchemaLoad
      * been printed.
      *
      * @param  string  $override  The option that skips the guard in the command that was run.
+     * @param  bool  $afterWipe  Advising to start over would name the command that is failing.
      */
     public function run(
         Connection $connection,
@@ -56,6 +57,7 @@ final readonly class SchemaLoad
         Factory $components,
         bool $ignoreTables,
         string $override = '--force',
+        bool $afterWipe = false,
     ): bool {
         try {
             $beforeTables = $this->guard($connection, $ignoreTables, $override, $components);
@@ -64,7 +66,8 @@ final readonly class SchemaLoad
             $this->loader->load($connection, $schema);
         } catch (DatabaseNotEmpty|LoadFailed $error) {
             // Shown with --quiet too.
-            $components->error($error->getMessage(), OutputInterface::VERBOSITY_QUIET);
+            $message = $afterWipe && $error instanceof LoadFailed ? $error->reason : $error->getMessage();
+            $components->error($message, OutputInterface::VERBOSITY_QUIET);
 
             return false;
         }
