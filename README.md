@@ -216,7 +216,7 @@ Other kinds follow the same pattern, such as `check`, `option`, `partition`, `fu
 
 ## What cannot be dumped
 
-Phema writes only what the schema builder can create again exactly. There is no raw SQL in the file, apart from `DB::raw()` around a default expression. Anything else stops the dump with a list:
+Phema writes only what the schema builder can create again exactly. The only raw SQL in the file is a database expression: inside `DB::raw()` for a default, and as the argument of `storedAs()` or `virtualAs()` for a generated column. Anything else stops the dump with a list:
 
 ```
 Phema cannot describe 2 parts of this database. database/schema.php was not changed.
@@ -251,7 +251,7 @@ A file from one engine loads on the others if it uses only what they all accept:
 - names are at most 63 bytes long and do not differ only in case
 - indexed columns have a bounded length, and an index is at most 3,072 bytes on MySQL and MariaDB
 
-Outside that, loading fails with an error, or Laravel ignores the feature, as it does with `unsigned` and comments on SQLite. A full-text index does not load on SQLite, a spatial one neither, and a collation such as `utf8mb4_bin` only exists on MySQL and MariaDB.
+Outside that, loading fails with an error, or Laravel ignores the feature, as it does with `unsigned` and comments on SQLite. Full-text and spatial indexes do not load on SQLite, and a collation such as `utf8mb4_bin` only exists on MySQL and MariaDB.
 
 When a table uses `geometry`, `geography` or `vector`, loading on PostgreSQL creates the `postgis` or `vector` extension first.
 
@@ -276,7 +276,7 @@ Dumped and loaded on the same engine, the structure is the same, except for this
 
 On another engine, `char(36)` from MySQL or older MariaDB becomes a native UUID column where there is one, which rejects other text, and `numeric` from SQLite becomes `decimal` with precision 38 and scale 10.
 
-Never preserved: auto-increment counters, the names of primary key, check and `NOT NULL` constraints, the order of indexes, grants and owners, tablespaces, comments on indexes and constraints, and the list of installed PostgreSQL extensions. On MySQL and MariaDB also not: index and column options that InnoDB accepts and ignores (`USING HASH`, `KEY_BLOCK_SIZE` on an index, `COLUMN_FORMAT`, `STORAGE`), and `AUTOEXTEND_SIZE`.
+Never preserved: auto-increment counters, the names of primary key, check and `NOT NULL` constraints, the order of indexes, grants and owners, tablespaces, comments on indexes and constraints, and the list of installed PostgreSQL extensions. On MySQL and MariaDB also not: index and column options that InnoDB accepts and ignores (`USING HASH`, `KEY_BLOCK_SIZE` on an index, `COLUMN_FORMAT`, `STORAGE`), `AUTOEXTEND_SIZE`, and an explicit `TRANSACTIONAL=1` on an Aria table.
 
 ## Database privileges
 
@@ -298,6 +298,7 @@ Loading needs the privileges your migrations need.
 - MySQL: with `sql_generate_invisible_primary_key` on, the server adds a key to each loaded table that has none.
 - PostgreSQL: a load runs in one transaction and locks every table it creates. With default settings, a schema of well over a thousand tables needs a higher `max_locks_per_transaction`.
 - PostGIS on Laravel 12: `phema:setup:fresh --drop-views` fails on the views of the extension, and nothing is dropped. Leave out `--drop-views`.
+<!-- To add before release: which expressions and enum column names a load refuses (#34). -->
 
 ## Read and write servers
 
