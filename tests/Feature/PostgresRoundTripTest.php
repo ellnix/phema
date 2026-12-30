@@ -110,6 +110,15 @@ it('leaves pg_catalog out when the search path names it', function () {
     postgresExpectSame($result);
 });
 
+// PostgreSQL quotes every name it prints in an expression, so what it stores stays in its place. A
+// collation name is what the loader can refuse, once the collation itself is ignored.
+it('names a column that PostgreSQL stores but loading would refuse', function () {
+    config(['phema.ignore' => ['collation:my coll']]);
+
+    expect(RoundTrip::problems('pgsql', 'create collation "my coll" (locale = \'C\'); create table t (a text collate "my coll")'))
+        ->toBe(['column:t.a']);
+});
+
 it('never mixes tables of the same name from two schemas', function () {
     $ddl = 'create table t (mine integer); create schema other; create table other.t (theirs text, id serial primary key)';
     $result = RoundTrip::of('pgsql', $ddl);

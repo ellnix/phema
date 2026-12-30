@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 use Phema\Model\Column;
+use Phema\Model\Database;
 use Phema\Model\Problem;
 use Phema\Model\Table;
 use Phema\Tests\Support\Make;
 use Phema\Translate\Call;
+use Phema\Translate\Ignore;
 use Phema\Translate\PostgresTypes;
 use Phema\Translate\Raw;
+use Phema\Translate\Translator;
 
 /**
  * @return list<array{string, array<mixed>}>|string The calls, or the reason of the problem.
@@ -96,4 +99,16 @@ it('looks past long strings for a question mark', function () {
     $sql = "((j ? 'k'::text) AND (length('".str_repeat('a', 60_000)."'::text) > 1))";
 
     expect(postgresChain(Make::column('g', 'boolean', generated: $sql, stored: true)))->toContain('PDO');
+});
+
+// The loader's check, made while dumping, so that a dump which succeeds loads again.
+it('names a column whose expression loading would refuse', function () {
+    $table = Make::table('t', [
+        Make::column('c', 'text', default: "'a') , d int default ('b'", defaultIsExpression: true),
+        Make::column('kept', 'text', default: 'EXTRACT(";" FROM now())', defaultIsExpression: true),
+    ]);
+
+    $problems = (new Translator)->translate(new Database([$table], [], [], 0), new PostgresTypes, new Ignore([]), 'pgsql')->problems;
+
+    expect(array_map(fn (Problem $problem): string => $problem->key(), $problems))->toBe(['column:t.c']);
 });
