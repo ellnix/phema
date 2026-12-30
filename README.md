@@ -25,7 +25,9 @@ The update happens when a migration command ends, so in these cases the file is 
 - the process was killed, or something in it called `exit()`, before the command ended
 - the migrations were started from a web request, not from the console
 - a command that keeps running (`queue:work`, `schedule:work`, `tinker`) migrated: the update waits until it ends
-- a command of your own ran `migrate:refresh` with `$this->call()`, caught its failure and still succeeded
+- `migrate:fresh` emptied the database and then failed before any migration ran, for example on a `database/schema/*.sql` file that does not load
+
+One case does the opposite and writes the file. If a command of your own runs `migrate:refresh` with `$this->call()`, catches a failure between the rollback and the new migration run, and still succeeds, the emptied database is dumped: the file then describes an empty database. Fix the migration and migrate again, or restore the file from git.
 
 ## Configuration
 
