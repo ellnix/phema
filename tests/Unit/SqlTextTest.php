@@ -56,3 +56,14 @@ it('leaves bare only what cannot say more than a value', function (string $sql, 
 it('keeps the current time of MySQL bare, which parentheses would change', function (string $sql) {
     expect([SqlText::isBareDefault($sql, 'mysql'), SqlText::isBareDefault($sql, 'mariadb')])->toBe([true, true]);
 })->with(['CURRENT_TIMESTAMP', 'current_timestamp(3)', 'now()', 'NOW(6)']);
+
+it('knows which values stay between their quotes', function (string $value, string $drivers) {
+    foreach (['mysql', 'mariadb', 'pgsql', 'sqlite', 'sqlsrv'] as $driver) {
+        expect(SqlText::quotes($value, $driver))->toBe(in_array($driver, explode(' ', $drivers), true), "{$driver}: {$value}");
+    }
+})->with([
+    'a doubled quote' => ["a''b;c?", 'mysql mariadb pgsql sqlite sqlsrv'],
+    'a single quote' => ["a'b", ''],
+    'a backslash at the end' => ['a\\', 'pgsql sqlite sqlsrv'],
+    'a NUL byte' => ["a\0b", 'mysql mariadb'],
+]);

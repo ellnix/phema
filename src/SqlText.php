@@ -158,8 +158,9 @@ final class SqlText
     {
         $literal = "'{$value}'";
 
-        // MySQL and MariaDB get a statement with its length; the others stop at a NUL.
-        if (! in_array($driver, self::DRIVERS, true) || (str_contains($value, "\0") && $driver !== 'mysql' && $driver !== 'mariadb')) {
+        // MySQL and MariaDB get a statement with its length; the others stop at a NUL. SQL Server,
+        // whose expressions this cannot read, quotes a string as the standard does.
+        if (! in_array($driver, [...self::DRIVERS, 'sqlsrv'], true) || (str_contains($value, "\0") && $driver !== 'mysql' && $driver !== 'mariadb')) {
             return false;
         }
 
