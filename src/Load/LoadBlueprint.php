@@ -129,9 +129,8 @@ final class LoadBlueprint extends Blueprint
         $keys = [];
 
         foreach ($this->foreignKeys as $foreign) {
-            // A table named with its database is not one the check after the load would find.
             if (! $this->covers($covering, $this->plainColumns($foreign->get('columns')))
-                || $foreign->get('inplace') || $foreign->get('lock') || str_contains($this->getTable(), '.')) {
+                || $foreign->get('inplace') || $foreign->get('lock') || ! $this->checkable($foreign)) {
                 return [$statements, null];
             }
 
@@ -165,6 +164,17 @@ final class LoadBlueprint extends Blueprint
         }
 
         return false;
+    }
+
+    /**
+     * Whether the check after the load can see the key: it looks at permanent
+     * tables of this database.
+     */
+    private function checkable(ForeignKeyDefinition $foreign): bool
+    {
+        return ! $this->temporary
+            && ! str_contains($this->getTable(), '.')
+            && ! str_contains($this->asString($foreign->get('on')), '.');
     }
 
     /**
