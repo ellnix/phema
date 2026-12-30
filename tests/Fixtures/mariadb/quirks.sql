@@ -47,3 +47,9 @@ create table documents (
 create table long_keys (body text, title varchar(2000), unique key body_unique (body));
 create table touched (a datetime not null on update current_timestamp, b datetime(3) not null on update current_timestamp(3), c datetime(6) default (current_timestamp(3)));
 create table crashsafe (id int primary key, name varchar(20)) engine=aria;
+create table wide_marks (
+    a varchar(9) character set utf32 default '😀',
+    b varchar(9) character set utf16 default '😀'
+);
+-- Names that PHP would take for numbers.
+create table `1` (`7` int, a int, unique key `5` (a), key `3` (`7`), constraint `9` foreign key (`7`) references `1` (a));

@@ -60,10 +60,9 @@ final readonly class MySqlDefinition
     {
         preg_match('/^  PRIMARY KEY (.*?),?$/m', $this->sql, $primary);
 
-        return [
-            ...($primary === [] ? [] : ['PRIMARY' => $primary[1]]),
-            ...$this->named('/^  (?:(?:UNIQUE|FULLTEXT|SPATIAL|VECTOR) )?KEY `((?:[^`]|``)*)` (.*?),?$/m'),
-        ];
+        // Not spread: that would renumber an index named like a number.
+        return ($primary === [] ? [] : ['PRIMARY' => $primary[1]])
+            + $this->named('/^  (?:(?:UNIQUE|FULLTEXT|SPATIAL|VECTOR) )?KEY `((?:[^`]|``)*)` (.*?),?$/m');
     }
 
     /**

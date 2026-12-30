@@ -40,3 +40,14 @@ create table documents (config json, amount varchar(20) as (config->>"$.money") 
 create table marked (a varchar(9) not null default 'a?', b varchar(9) not null default '😀');
 -- Storage, which is not preserved.
 create table extended (id int) autoextend_size=4M;
+-- A default beyond utf8mb3 is written as hexadecimal, in the column's own character set.
+create table wide_marks (
+    a varchar(9) character set utf32 default '😀',
+    b varchar(9) character set utf16 default '😀',
+    c varchar(9) character set utf16le default '😀',
+    d varchar(9) character set gb18030 default '😀',
+    e varchar(9) character set utf32 default _utf32 0x00010041,
+    f varchar(9) character set utf16 default _utf16 0xD880DC80
+);
+-- Names that PHP would take for numbers.
+create table `1` (`7` int, a int, unique key `5` (a), key `3` (`7`), constraint `9` foreign key (`7`) references `1` (a));

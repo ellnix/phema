@@ -218,6 +218,8 @@ final class MySqlInspector implements Inspector
                 }
 
                 $reason ??= $this->keyProblem($definitions[$table], $name);
+                // Laravel takes this name for none and makes up its own.
+                $reason ??= $name === '0' ? 'has the name "0", which the schema builder cannot set' : null;
 
                 if ($reason !== null) {
                     $problems[] = $primary
@@ -647,6 +649,10 @@ final class MySqlInspector implements Inspector
                 'delete rule' => $this->knownAction($this->text($row, 'delete_rule')) ? null : $this->text($row, 'delete_rule'),
             ]);
 
+            if ($this->text($row, 'name') === '0') {
+                $problems[] = new Problem('foreign', $this->text($row, 'table_name'), '0', 'has the name "0", which the schema builder cannot set');
+            }
+
             foreach ($unknown as $what => $value) {
                 $problems[] = new Problem('foreign', $this->text($row, 'table_name'), $this->text($row, 'name'), "has the unknown {$what} {$value}");
             }
@@ -1070,10 +1076,10 @@ final class MySqlInspector implements Inspector
         if (! $connection->isMaria()) {
             $definition = $this->definition($connection, $table);
 
-            foreach ($columns as ['name' => $name]) {
+            foreach ($columns as ['name' => $name, 'charset' => $charset]) {
                 $literal = $definition->literalDefault($name) ?? throw new UnexpectedValueException("No default of [{$table}.{$name}] in its definition.");
                 $defaults[$name] = str_starts_with($literal, '0x')
-                    ? (string) hex2bin(substr($literal, 2))
+                    ? $this->decoded($connection, (string) $charset, $literal)
                     : $this->sqlString($literal);
             }
 
@@ -1128,6 +1134,20 @@ final class MySqlInspector implements Inspector
             'select table_name as table_name, index_name as name, non_unique as non_unique, column_name as column_name, '
             ."collation as direction, sub_part as prefix, index_type as type, {$extra} from information_schema.statistics "
             .'where table_schema = ? order by table_name, index_name, seq_in_index'));
+    }
+
+    /**
+     * MySQL writes such a literal as hexadecimal bytes of the column's character set.
+     */
+    private function decoded(MySqlConnection $connection, string $charset, string $hex): string
+    {
+        if (preg_match('/^\w+$/', $charset) !== 1) {
+            throw new UnexpectedValueException("Unknown character set [{$charset}].");
+        }
+
+        $row = $this->select($connection, "select hex(convert(_{$charset} {$hex} using utf8mb4)) as value", scoped: false)[0];
+
+        return (string) hex2bin($this->text($row, 'value'));
     }
 
     private function definition(MySqlConnection $connection, string $table): MySqlDefinition
