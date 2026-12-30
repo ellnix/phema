@@ -2,8 +2,13 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Phema\Dump\SchemaFile;
+use Phema\Load\Loader;
+use Phema\Read\PostgresInspector;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\Postgres;
 use Phema\Tests\Support\RoundTrip;
@@ -137,4 +142,105 @@ it('writes the same file whatever the session and the database are set to', func
     });
 
     expect($configured['files'][0])->toBe($plain['files'][0]);
+});
+
+/**
+ * What a database does with each statement: the rows it then holds, or the class of error.
+ *
+ * @param  list<string>  $statements
+ * @return list<string>
+ */
+function postgresBehaviour(string $connection, array $statements): array
+{
+    $database = Postgres::connectionNamed($connection);
+    $observed = [];
+
+    foreach ($statements as $statement) {
+        try {
+            $rows = $database->select($statement);
+            $observed[] = json_encode($rows, JSON_THROW_ON_ERROR);
+        } catch (QueryException $exception) {
+            $observed[] = "error {$exception->getCode()}";
+        }
+    }
+
+    return $observed;
+}
+
+it('leaves a loaded database behaving like its source', function () {
+    $ddl = 'create table users (id bigserial primary key, email varchar(10) not null unique, '
+        ."role varchar(255) not null default 'member' check (role in ('admin', 'member')), "
+        .'price numeric(6,2) default 1.5, shout text generated always as (upper(email)) stored);'
+        .'create table posts (id integer generated always as identity primary key, user_id bigint references users on delete cascade, '
+        .'slug text collate "C", seen timestamptz(0) default \'2020-01-02 03:04:05+02\');'
+        .'create unique index posts_slug on posts (slug);';
+    $statements = [
+        "insert into users (email) values ('a@b.c') returning *",
+        "insert into users (email) values ('a@b.c') returning id",
+        "insert into users (email) values ('far too long for ten') returning id",
+        "insert into users (email, role) values ('r@b.c', 'owner') returning id",
+        "insert into users (email, price) values ('p@b.c', 123456) returning id",
+        "insert into users (email, price) values ('q@b.c', 1.005) returning *",
+        "insert into users (email, shout) values ('g@b.c', 'x') returning id",
+        "insert into posts (user_id, slug) values (1, 'x') returning *",
+        'insert into posts (id, user_id) values (9, 1) returning id',
+        "insert into posts (user_id, slug) values (1, 'x') returning id",
+        'insert into posts (user_id) values (999) returning id',
+        'insert into posts (slug) values (null), (null) returning id',
+        'delete from users where id = 1 returning id',
+        'select * from posts order by id',
+    ];
+    $file = RoundTrip::of('pgsql', $ddl)['files'][0];
+
+    // The round trip drops its databases, so both are built again.
+    $source = Postgres::database($ddl, 'a');
+    $copy = Postgres::database('select 1', 'b');
+    $path = sys_get_temp_dir().'/'.Engines::databaseName('a').'.behaviour.php';
+
+    try {
+        file_put_contents($path, $file);
+        config(['phema.schema_file' => $path]);
+        app(Loader::class)->load(Postgres::connection($copy), app(SchemaFile::class)->load());
+
+        $expected = postgresBehaviour($source->connection, $statements);
+
+        expect(postgresBehaviour($copy->connection, $statements))->toBe($expected)
+            ->and(preg_grep('/^error/', $expected))->toHaveCount(8);
+    } finally {
+        unlink($path);
+    }
+});
+
+// The catalogs show a role everything, whether it may use it or not.
+it('reads the same as a role without any privilege on the tables', function () {
+    $database = Postgres::database(<<<'SQL'
+        create table t (id serial primary key, a varchar(255) default 'x' check (a in ('x')), b integer generated always as (id * 2) stored);
+        create view v as select a from t;
+        create function f() returns integer language sql as 'select 1';
+        create sequence s;
+        create type mood as enum ('a');
+        create policy p on t using (true);
+        create statistics st on id, b from t;
+        SQL);
+    $owner = Postgres::connection($database);
+    $inspector = new PostgresInspector;
+    $read = fn (Connection $connection): array => [
+        $inspector->indexes($connection), $inspector->columnFacts($connection),
+        $inspector->foreignKeyFacts($connection), $inspector->problems($connection),
+        $connection->getSchemaBuilder()->getColumns('t'),
+    ];
+    $role = "{$database->name}_reader";
+    $owner->statement("drop role if exists {$role}");
+    $owner->statement("create role {$role} login password 'phema'");
+
+    try {
+        config(['database.connections.phema_reader' => [...config()->array("database.connections.{$database->connection}"), 'username' => $role]]);
+        $reader = Postgres::connectionNamed('phema_reader');
+
+        expect($read($reader))->toEqual($read($owner))
+            ->and(fn () => $reader->table('t')->count())->toThrow(QueryException::class);
+    } finally {
+        Postgres::reconnect('phema_reader');
+        $owner->statement("drop role {$role}");
+    }
 });
