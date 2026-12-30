@@ -147,7 +147,7 @@ final class LoadBlueprint extends Blueprint
             foreach (is_array($value) ? $value : [$value] as $part) {
                 if ($part instanceof Expression) {
                     $part = $part->getValue($this->grammar);
-                } elseif (! in_array($key, ['storedAs', 'virtualAs', 'collation', 'charset', 'algorithm', 'language', 'operatorClass'], true)) {
+                } elseif (! in_array($key, ['storedAs', 'virtualAs', 'collation', 'charset', 'algorithm', 'language', 'operatorClass', 'onDelete', 'onUpdate'], true)) {
                     continue;
                 }
 

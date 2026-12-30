@@ -134,6 +134,10 @@ foreach ($plan->run as $engine) {
         'a default in the other dialect' => [fn (Blueprint $table) => $table->string('c')->default(new Expression("(concat('\\'',')); create table injected (x int); -- '))"))],
         'a generated column' => [fn (Blueprint $table) => $table->string('c')->storedAs("'\\'')); create table injected (x int); -- '")],
         'the name of an enum column' => [fn (Blueprint $table) => $table->enum('c" in (\'z\'))); create table injected (x int); --', ['z'])],
+        'a foreign key action' => [function (Blueprint $table) {
+            $table->integer('k')->primary();
+            $table->foreign('k')->references('k')->on('t')->onDelete('cascade; create table injected (x int); -- ?');
+        }],
         'a collation name' => [fn (Blueprint $table) => $table->string('c')->collation("x'; create table injected (x int); -- ?")],
         'a closed expression' => [fn (Blueprint $table) => $table->string('c')->default(new Expression("'a')); create table injected (x int); -- ?"))],
     ])->with(['native prepares' => false, 'emulated prepares' => true]);

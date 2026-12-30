@@ -22,3 +22,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On PHP 8.3, `?` or `:name` in a default, comment or name could be rewritten while loading, or while reading MySQL and MariaDB.
 - Loading into PostgreSQL with `standard_conforming_strings` off no longer changes backslashes.
+- Loading on PHP 8.3 refuses an expression with ";" in a table whose statement has to be sent unprepared, and every version refuses it with emulated prepares, since it could run as a statement of its own.
