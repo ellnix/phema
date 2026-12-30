@@ -332,7 +332,7 @@ This check runs while the tables are being created. `phema:setup:fresh` has ther
 Also refused:
 
 - with `PDO::ATTR_EMULATE_PREPARES` on, an expression that contains `;`, even inside a string (MySQL, MariaDB, PostgreSQL)
-- before PHP 8.4, also without it, an expression that contains `;` in a table whose SQL contains `?` or `:` (MySQL, MariaDB, PostgreSQL)
+- before PHP 8.4, also without it, an expression that contains `;` in a table whose SQL contains `?` or `:` (MySQL, MariaDB, PostgreSQL). PostgreSQL writes casts with `::`, so on PHP 8.3 this hits nearly every expression with a `;`, such as a generated column that joins text with `'; '`, although `phema:dump` succeeded (plain text defaults are not affected): load with PHP 8.4 or later and without emulated prepares.
 - an enum column whose name has a double quote, on PostgreSQL and SQLite
 - before PHP 8.4, a table prefix with `?` or `:`, on MySQL and MariaDB. `phema:dump` refuses it too
 
