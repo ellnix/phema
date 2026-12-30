@@ -1138,3 +1138,17 @@ it('lets no command break when reporting a mistake fails too', function () {
         expect($exit)->toBe(0)->and($handler->reported)->toBeGreaterThan(0);
     });
 });
+
+it('dumps although a command inside failed before anything was migrated', function () {
+    autoDumping(function (MigrationRun $run): void {
+        $run->migration('000001_posts', creates('posts'));
+
+        [$exit, , $dumps] = command($run, function () use ($run): void {
+            expect(fn () => Artisan::call('migrate', ['--database' => 'nowhere']))->toThrow(InvalidArgumentException::class);
+
+            Artisan::call('migrate', migratingFrom($run, $run->default->connection));
+        });
+
+        expect([$exit, $dumps])->toBe([0, 1])->and($run->file())->toContain("Schema::create('posts'");
+    });
+});
