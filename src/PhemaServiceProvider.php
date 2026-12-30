@@ -11,6 +11,7 @@ use Illuminate\Database\Events\DatabaseRefreshed;
 use Illuminate\Database\Events\MigrationEnded;
 use Illuminate\Database\Events\MigrationsEnded;
 use Illuminate\Database\Events\MigrationsStarted;
+use Illuminate\Database\Events\MigrationStarted;
 use Illuminate\Database\Events\SchemaLoaded;
 use Illuminate\Support\ServiceProvider;
 use Phema\Console\DumpCommand;
@@ -73,6 +74,7 @@ class PhemaServiceProvider extends ServiceProvider
         foreach ([
             CommandStarting::class => 'commandStarting',
             MigrationsStarted::class => 'migrationsStarted',
+            MigrationStarted::class => 'migrationStarted',
             MigrationEnded::class => 'migrationEnded',
             MigrationsEnded::class => 'migrationsEnded',
             DatabaseRefreshed::class => 'databaseRefreshed',
