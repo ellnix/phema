@@ -131,11 +131,12 @@ Loads the schema file and then runs `migrate`.
 
 - It never drops anything, and stops if the database already has tables. `--ignore-existing-tables` loads anyway.
 - Like `migrate`, it offers to create a missing database.
+- It refuses a connection that can reach more than one server, see [Read and write servers](#read-and-write-servers).
 - It asks for confirmation in production, that is when `APP_ENV` is exactly `production`. `--force` skips that question, and also creates a missing database without asking. `--force` never skips the check for existing tables.
 
 ### `phema:setup:fresh`
 
-Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `migrate`. `--drop-views` drops views too, and `--drop-types` drops types (PostgreSQL only). `--force` skips the question in production.
+Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `migrate`. `--drop-views` drops views too, and `--drop-types` drops types (PostgreSQL only). It asks for confirmation in production, like `phema:setup`; `--force` skips that question, and also creates a missing database without asking.
 
 **What it drops** is more than the tables Phema knows:
 
@@ -156,6 +157,7 @@ Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `
 - the SQLite database is in use by another writer, or by anyone while it is in WAL mode
 - `--drop-types` is given for another engine than PostgreSQL
 - `DB::prohibitDestructiveCommands()` is on
+- the load would be refused anyway, as under the `NO_BACKSLASH_ESCAPES` SQL mode, or on PostgreSQL without a current schema
 
 If the load fails after the wipe, the old tables are gone.
 
@@ -253,7 +255,7 @@ Outside that, loading fails with an error, or Laravel ignores the feature, as it
 
 When a table uses `geometry`, `geography` or `vector`, loading on PostgreSQL creates the `postgis` or `vector` extension first.
 
-A team should dump from one engine. SQLite in particular does not keep string lengths, integer sizes or comments, so a file dumped there differs from one dumped on a server. Developers who run SQLite beside a team on another engine should turn the automatic update off.
+A team should dump from one engine. MySQL and MariaDB developers who run the same migrations, with `collation` set in the connection, get the same file, unless a migration uses raw expressions, declares `char(36)` itself, or writes `restrict` on a foreign key. SQLite in particular does not keep string lengths, integer sizes or comments, so a file dumped there differs from one dumped on a server. Developers who run SQLite beside a team on another engine should turn the automatic update off.
 
 ## Differences after a load
 
@@ -274,7 +276,7 @@ Dumped and loaded on the same engine, the structure is the same, except for this
 
 On another engine, `char(36)` from MySQL or older MariaDB becomes a native UUID column where there is one, which rejects other text, and `numeric` from SQLite becomes `decimal` with precision 38 and scale 10.
 
-Never preserved: auto-increment counters, the names of primary key, check and `NOT NULL` constraints, the order of indexes, grants and owners, tablespaces, comments on indexes and constraints, and the list of installed PostgreSQL extensions.
+Never preserved: auto-increment counters, the names of primary key, check and `NOT NULL` constraints, the order of indexes, grants and owners, tablespaces, comments on indexes and constraints, and the list of installed PostgreSQL extensions. On MySQL and MariaDB also not: index and column options that InnoDB accepts and ignores (`USING HASH`, `KEY_BLOCK_SIZE` on an index, `COLUMN_FORMAT`, `STORAGE`), and `AUTOEXTEND_SIZE`.
 
 ## Database privileges
 
