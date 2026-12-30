@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `phema:setup:fresh` drops all tables and sets the database up again.
 - `phema:setup` and `phema:setup:fresh` refuse a connection that can reach more than one server.
 - Record loaded migrations so later migration runs continue from the correct batch.
-- `phema:dump` writes the database structure to a PHP schema file (SQLite).
+- `phema:dump` writes the database structure to a PHP schema file (SQLite, PostgreSQL).
 - The schema file is updated after migrations, by default in the local environment.
 - MySQL and MariaDB support for `phema:dump` (#7).
 

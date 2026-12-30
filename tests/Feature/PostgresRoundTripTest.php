@@ -89,6 +89,19 @@ it('works in the server\'s current schema when the search path starts with one t
     postgresExpectSame($result);
 });
 
+it('writes PostGIS types alike when the extension has a schema of its own', function () {
+    $result = RoundTrip::of(
+        'pgsql',
+        'create schema extensions; create extension postgis schema extensions;'
+        .' create table t (p geography(Point,4326), g geometry(Point,4326))',
+        ['search_path' => 'public,extensions'],
+    );
+
+    // The loader creates the extension where it creates tables, so only the files can be compared.
+    expect($result['files'][0])->toContain("->geography('p', 'point', 4326)", "->geometry('g', 'point', 4326)")
+        ->and($result['files'][1])->toBe($result['files'][0]);
+});
+
 it('never mixes tables of the same name from two schemas', function () {
     $ddl = 'create table t (mine integer); create schema other; create table other.t (theirs text, id serial primary key)';
     $result = RoundTrip::of('pgsql', $ddl);
