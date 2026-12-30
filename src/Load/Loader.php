@@ -9,8 +9,9 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\Schema\Blueprint;
-use Phema\MySqlTransport;
+use Phema\PdoParser;
 use Phema\PhemaSchema;
+use Phema\SessionSettings;
 use Throwable;
 
 final readonly class Loader
@@ -28,6 +29,10 @@ final readonly class Loader
     {
         $this->checkSqlMode($connection);
         $this->checkCurrentSchema($connection);
+
+        if (PdoParser::misreadsPrefix($connection)) {
+            throw LoadFailed::prefix();
+        }
     }
 
     public function load(Connection $connection, PhemaSchema $schema): void
@@ -51,11 +56,13 @@ final readonly class Loader
                     $this->recordMigrations($connection, $schema);
                 };
 
-                if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
-                    $connection->transaction($load);
-                } else {
-                    MySqlTransport::utf8mb4($connection, fn () => $this->withExplicitTimestamps($connection, $load));
-                }
+                SessionSettings::loading($connection, function () use ($connection, $load): void {
+                    if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
+                        $connection->transaction($load);
+                    } else {
+                        $this->withExplicitTimestamps($connection, $load);
+                    }
+                });
             });
         } finally {
             LoadBlueprint::restoreDeferred($outerDeferred);

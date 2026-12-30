@@ -11,6 +11,7 @@ use Phema\Model\ForeignKey;
 use Phema\Model\Index;
 use Phema\Model\Problem;
 use Phema\Model\Table;
+use Phema\SqlText;
 
 /**
  * Turns the model into builder calls. Whatever the file cannot describe, also
@@ -101,7 +102,7 @@ final class Translator
                 $problems[] = new Problem('table', null, $table->name, 'has no columns left');
             }
 
-            $chains[$table->name] = $this->chains($table, $original[$table->name], $types, $problems);
+            $chains[$table->name] = $this->chains($table, $original[$table->name], $types, $driver, $problems);
         }
 
         // By name, not by batch: developers who ran the same migrations in another order get the same file.
@@ -188,7 +189,7 @@ final class Translator
      * @param  list<Problem>  $problems
      * @return array<string, list<Call>> By column name, in physical order; columns with a problem are missing.
      */
-    private function chains(Table $table, Table $original, TypeMap $types, array &$problems): array
+    private function chains(Table $table, Table $original, TypeMap $types, string $driver, array &$problems): array
     {
         $names = array_map(fn (Column $column): string => $column->name, $table->columns);
         $ignoredColumns = array_diff(array_map(fn (Column $column): string => $column->name, $original->columns), $names);
@@ -214,6 +215,11 @@ final class Translator
                 } elseif ($this->declaresKey($chain) && ! $this->inPrimaryKey($table, $column)) {
                     // The type map has to refuse this; nothing else would report the key Laravel adds.
                     $problems[] = $problem('counts up outside the primary key, so Laravel would add a key of its own');
+                } elseif (($refused = $this->refused($chain, $driver)) !== null) {
+                    // What the inspector already said about the column is enough.
+                    if (! $this->reported($problems, $problem($refused)->key())) {
+                        $problems[] = $problem($refused);
+                    }
                 } else {
                     $chains[$column->name] = $chain;
                 }
@@ -221,6 +227,58 @@ final class Translator
         }
 
         return $chains;
+    }
+
+    /**
+     * @param  list<Problem>  $problems
+     */
+    private function reported(array $problems, string $key): bool
+    {
+        foreach ($problems as $problem) {
+            if ($problem->key() === $key) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * What Phema\Load\LoadBlueprint would refuse on the engine that was read, so
+     * that a dump which succeeds loads there again.
+     *
+     * @param  list<Call>  $chain
+     */
+    private function refused(array $chain, string $driver): ?string
+    {
+        foreach ($chain as $position => $call) {
+            foreach ($call->arguments as $argument) {
+                if ($argument instanceof Raw || ($call->method === 'storedAs' || $call->method === 'virtualAs') && is_string($argument)) {
+                    $reason = SqlText::refusal($argument instanceof Raw ? $argument->sql : $argument, $driver);
+
+                    if ($reason !== null) {
+                        return "has an expression that {$reason}";
+                    }
+                }
+            }
+
+            $first = $call->arguments[0] ?? null;
+
+            if (($call->method === 'collation' || $call->method === 'charset') && is_string($first) && ! SqlText::isName($first)) {
+                return "has a {$call->method} that is not a plain name";
+            }
+
+            // The values are written between quotes, already doubled here.
+            $values = $position === 0 && ($call->method === 'enum' || $call->method === 'set') ? $call->arguments[1] ?? null : null;
+
+            foreach (is_array($values) ? $values : [] as $value) {
+                if (! SqlText::quotes((string) $value, $driver)) {
+                    return 'has a value that Laravel cannot write';
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

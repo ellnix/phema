@@ -6,6 +6,7 @@ namespace Phema\Tests\Support;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
+use PDO;
 use RuntimeException;
 
 /**
@@ -215,13 +216,38 @@ final class MySqlSnapshot
     }
 
     /**
+     * @return array<mixed>
+     */
+    private static function unparsed(MySqlConnection $connection, string $sql): array
+    {
+        $pdo = $connection->getPdo();
+        $emulated = $pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES);
+        $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, true);
+
+        try {
+            $statement = $pdo->query($sql);
+
+            if ($statement === false) {
+                throw new RuntimeException("Could not run [{$sql}].");
+            }
+
+            return $statement->fetchAll(PDO::FETCH_ASSOC);
+        } finally {
+            $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, $emulated);
+        }
+    }
+
+    /**
      * @return list<array<string, ?string>>
      */
     private static function rows(MySqlConnection $connection, string $sql, string ...$bindings): array
     {
         $rows = [];
 
-        foreach ($connection->select($sql, $bindings, false) as $row) {
+        // A statement without bindings may have names in it, which PDO's parser would rewrite before PHP 8.4.
+        $found = $bindings === [] ? self::unparsed($connection, $sql) : $connection->select($sql, $bindings, false);
+
+        foreach ($found as $row) {
             $values = [];
 
             foreach ((array) $row as $key => $value) {
