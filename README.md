@@ -224,7 +224,7 @@ The main cases:
 - names that contain a dot or ` as `, which Laravel would read as two names
 - on PostgreSQL, a generated column that computes from a `varchar` without a length
 - on PostgreSQL, an expression with a `?` operator, which PDO takes for a parameter
-- on PostgreSQL, a default or generated column that uses a function of `postgis` or `vector`, unless the column has a type of that extension
+- on PostgreSQL, a default or generated column that uses a function of your own or of an extension, such as `uuid_generate_v4()` (the built-in `gen_random_uuid()` is fine). Functions of `postgis` and `vector` are fine in a column that has a type of that extension
 
 Phema reads only the connection's current database or schema and, with a table prefix, only the tables that carry it.
 
@@ -257,7 +257,7 @@ A `*` matches any text. You rarely have to work a key out: when a dump fails, it
 
 Other kinds follow the same pattern, such as `check`, `option`, `partition`, `function`, `procedure`, `sequence`, `type` and `event`.
 
-- Only the named part is left out. Ignoring `partition:events` keeps `events` as an ordinary table. A partitioned table on PostgreSQL has one table for each partition, so to leave all of it out use `table:events*`. That also matches a table such as `events_archive`.
+- Only the named part is left out. Ignoring `partition:events` keeps `events` as an ordinary table. A partitioned table on PostgreSQL has one table for each partition, so to leave all of it out use `table:events*`. That also matches a table such as `events_archive`. On PostgreSQL each partition needs its own key too, such as `partition:events_2024`, and becomes an ordinary table.
 - After a load, whatever was left out does not exist, and the migration that created it counts as run. You have to create it yourself. The same goes for tables a migration creates on another connection.
 - A primary key is named by its table alone, and `index:` patterns never match it.
 - What depends on an ignored part is reported as a problem of its own: an index or foreign key that uses an ignored column, a foreign key to an ignored table, an expression that mentions an ignored column, and so on. Ignore those too, or keep the part.
@@ -332,11 +332,13 @@ This check runs while the tables are being created. `phema:setup:fresh` has ther
 Also refused:
 
 - with `PDO::ATTR_EMULATE_PREPARES` on, an expression that contains `;`, even inside a string (MySQL, MariaDB, PostgreSQL)
-- before PHP 8.4, also without it, an expression that contains `;` in a table whose SQL contains `?` or `:` (MySQL, MariaDB, PostgreSQL). PostgreSQL writes casts with `::`, so on PHP 8.3 this hits nearly every expression with a `;`, such as a generated column that joins text with `'; '`, although `phema:dump` succeeded (plain text defaults are not affected): load with PHP 8.4 or later and without emulated prepares.
+- before PHP 8.4, also without it, an expression that contains `;` in a table whose SQL contains `?` or `:` (MySQL, MariaDB, PostgreSQL)
 - an enum column whose name has a double quote, on PostgreSQL and SQLite
 - before PHP 8.4, a table prefix with `?` or `:`, on MySQL and MariaDB. `phema:dump` refuses it too
 
 `phema:dump` does not report the two `;` cases, because they depend on the PHP version and the connection that load the file.
+
+PostgreSQL writes casts with `::`, so on PHP 8.3 the rule about `?` or `:` hits nearly every expression there with a `;`, such as a generated column that joins text with `'; '`, although `phema:dump` succeeded. Plain text defaults are not affected. Load with PHP 8.4 or later and without emulated prepares.
 
 ## When a setup is refused
 
