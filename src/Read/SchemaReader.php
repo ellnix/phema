@@ -12,6 +12,7 @@ use Phema\Model\ForeignKey;
 use Phema\Model\Index;
 use Phema\Model\Problem;
 use Phema\Model\Table;
+use Phema\MySqlTransport;
 use RuntimeException;
 use UnexpectedValueException;
 
@@ -25,6 +26,11 @@ final class SchemaReader
      * @param  string  $migrationsTable  As configured in "database.migrations", without the connection prefix.
      */
     public function read(Connection $connection, Inspector $inspector, string $migrationsTable): Database
+    {
+        return MySqlTransport::utf8mb4($connection, fn (): Database => $this->readDatabase($connection, $inspector, $migrationsTable));
+    }
+
+    private function readDatabase(Connection $connection, Inspector $inspector, string $migrationsTable): Database
     {
         $schema = $connection->getSchemaBuilder();
         [$current, $others] = $this->schemas($connection);

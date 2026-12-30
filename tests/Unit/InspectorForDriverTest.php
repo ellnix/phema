@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 use Illuminate\Database\Connection;
 use Phema\Engines;
+use Phema\Read\MySqlInspector;
 use Phema\Read\SqliteInspector;
 use Phema\Tests\Support\FakeInspector;
 use Phema\Tests\Support\FakeTypeMap;
+use Phema\Translate\MySqlTypes;
 use Phema\Translate\SqliteTypes;
 
 function connectionFor(string $driver): Connection
@@ -34,6 +36,7 @@ it('ships the classes of each engine it supports', function (string $driver) {
     $engines = new Engines;
     [$inspector, $types] = match ($driver) {
         'sqlite' => [SqliteInspector::class, SqliteTypes::class],
+        'mysql', 'mariadb' => [MySqlInspector::class, MySqlTypes::class],
         default => throw new LogicException("No classes expected for {$driver}."),
     };
 

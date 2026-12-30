@@ -7,7 +7,9 @@ namespace Phema;
 use Illuminate\Database\Connection;
 use InvalidArgumentException;
 use Phema\Read\Inspector;
+use Phema\Read\MySqlInspector;
 use Phema\Read\SqliteInspector;
+use Phema\Translate\MySqlTypes;
 use Phema\Translate\SqliteTypes;
 use Phema\Translate\TypeMap;
 
@@ -19,6 +21,8 @@ final readonly class Engines
     /** @var array<string, array{class-string<Inspector>, class-string<TypeMap>}> By driver name. */
     private const array CLASSES = [
         'sqlite' => [SqliteInspector::class, SqliteTypes::class],
+        'mysql' => [MySqlInspector::class, MySqlTypes::class],
+        'mariadb' => [MySqlInspector::class, MySqlTypes::class],
     ];
 
     /**
