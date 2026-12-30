@@ -15,6 +15,8 @@ use Illuminate\Database\Events\SchemaLoaded;
 use Illuminate\Support\ServiceProvider;
 use Phema\Console\DumpCommand;
 use Phema\Console\LoadCommand;
+use Phema\Console\SetupCommand;
+use Phema\Console\SetupFreshCommand;
 use Phema\Dump\AutoDump;
 use UnexpectedValueException;
 
@@ -39,7 +41,12 @@ class PhemaServiceProvider extends ServiceProvider
         }
 
         if ($this->app->runningInConsole()) {
-            $this->commands([DumpCommand::class, LoadCommand::class]);
+            $this->commands([
+                DumpCommand::class,
+                LoadCommand::class,
+                SetupCommand::class,
+                SetupFreshCommand::class,
+            ]);
         }
 
         $this->publishes([

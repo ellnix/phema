@@ -9,6 +9,17 @@ use Throwable;
 
 final class LoadFailed extends RuntimeException
 {
+    /**
+     * @param  string  $reason  What went wrong, without advice that not every command can give.
+     */
+    private function __construct(
+        public readonly string $reason,
+        ?string $advice = null,
+        ?Throwable $previous = null,
+    ) {
+        parent::__construct($advice === null ? $reason : "{$reason} {$advice}", 0, $previous);
+    }
+
     public static function noBackslashEscapes(): self
     {
         return new self(
@@ -24,29 +35,31 @@ final class LoadFailed extends RuntimeException
 
     public static function forTable(string $table, string $driver, Throwable $previous): self
     {
-        $message = "Phema could not load table [{$table}]: {$previous->getMessage()}";
+        $reason = "Phema could not load table [{$table}]: {$previous->getMessage()}";
+        $advice = null;
 
         if (in_array($driver, ['mysql', 'mariadb'], true)) {
-            $message .= ' MySQL and MariaDB cannot roll back the tables already created. '
+            $advice = 'MySQL and MariaDB cannot roll back the tables already created. '
                 .'phema:setup:fresh drops every table; use it to start over only if that is acceptable.';
         }
 
         if ($driver === 'pgsql' && str_contains($previous->getMessage(), 'max_locks_per_transaction')) {
-            $message .= ' Increase PostgreSQL\'s max_locks_per_transaction and try again.';
+            $reason .= ' Increase PostgreSQL\'s max_locks_per_transaction and try again.';
         }
 
-        return new self($message, 0, $previous);
+        return new self($reason, $advice, $previous);
     }
 
     public static function forMigrations(string $driver, Throwable $previous): self
     {
-        $message = "Phema could not record the migration names: {$previous->getMessage()}";
+        $reason = "Phema could not record the migration names: {$previous->getMessage()}";
+        $advice = null;
 
         if (in_array($driver, ['mysql', 'mariadb'], true)) {
-            $message .= ' The table structure is already loaded and no partial name log was kept. '
+            $advice = 'The table structure is already loaded and no partial name log was kept. '
                 .'phema:setup:fresh drops every table; use it to start over only if that is acceptable.';
         }
 
-        return new self($message, 0, $previous);
+        return new self($reason, $advice, $previous);
     }
 }

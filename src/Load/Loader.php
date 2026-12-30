@@ -17,6 +17,17 @@ final readonly class Loader
         private Migrator $migrator,
     ) {}
 
+    /**
+     * Fails for a connection that cannot be loaded into, whatever it contains.
+     *
+     * @throws LoadFailed
+     */
+    public function check(Connection $connection): void
+    {
+        $this->checkSqlMode($connection);
+        $this->checkCurrentSchema($connection);
+    }
+
     public function load(Connection $connection, PhemaSchema $schema): void
     {
         $container = Container::getInstance();
@@ -30,8 +41,7 @@ final readonly class Loader
         try {
             $this->migrator->usingConnection($name, function () use ($name, $schema): void {
                 $connection = $this->migrator->resolveConnection($name ?? '');
-                $this->checkSqlMode($connection);
-                $this->checkCurrentSchema($connection);
+                $this->check($connection);
 
                 $load = function () use ($connection, $schema): void {
                     $schema->definition();

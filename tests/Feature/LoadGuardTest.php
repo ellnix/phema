@@ -30,7 +30,7 @@ foreach ($plan->run as $engine) {
 
             expect($exit)->toBe(1)
                 ->and($output)->toContain('Phema will not load into a database')
-                ->toContain('--force')
+                ->toContain('Use --force')
                 ->and(str_contains($output, '#0'))->toBeFalse()
                 ->and(DB::connection($database->connection)->table('owners')->value('value'))->toBe('keep')
                 ->and(Schema::connection($database->connection)->hasTable('load_parents'))->toBeFalse()
