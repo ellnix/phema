@@ -7,7 +7,10 @@ namespace Phema\Read;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\QueryException;
 use LogicException;
+use PDO;
+use PDOException;
 use Phema\Model\Index;
 use Phema\Model\Problem;
 use Phema\MySqlTransport;
@@ -1097,8 +1100,8 @@ final class MySqlInspector implements Inspector
             $columns,
             array_keys($columns),
         );
-        $row = $this->select($connection, 'select '.implode(', ', $selects)." from {$this->qualified($connection, $table)} "
-            .'right join (select 1) as phema_one on 1 = 0', scoped: false)[0];
+        $row = $this->selectNaming($connection, 'select '.implode(', ', $selects)." from {$this->qualified($connection, $table)} "
+            .'right join (select 1) as phema_one on 1 = 0');
 
         foreach ($columns as $i => ['name' => $name]) {
             $defaults[$name] = (string) hex2bin($this->text($row, "d{$i}"));
@@ -1152,7 +1155,7 @@ final class MySqlInspector implements Inspector
 
     private function definition(MySqlConnection $connection, string $table): MySqlDefinition
     {
-        $row = $this->select($connection, "show create table {$this->qualified($connection, $table)}", scoped: false)[0];
+        $row = $this->selectNaming($connection, "show create table {$this->qualified($connection, $table)}");
 
         return new MySqlDefinition($this->text($row, 'create table'));
     }
@@ -1318,6 +1321,36 @@ final class MySqlInspector implements Inspector
     {
         return $connection->getSchemaBuilder()->getCurrentSchemaName()
             ?? throw new RuntimeException('The connection has no current database.');
+    }
+
+    /**
+     * The one row of a statement that names a table or column. Before PHP 8.4,
+     * PDO's parser for parameters does not know backticks: a "?" or ":x" in a
+     * name is rewritten, and the statement can then name another table.
+     * query() with emulated prepares sends the text as it is.
+     *
+     * @return Row With lower-case keys.
+     */
+    private function selectNaming(MySqlConnection $connection, string $sql): array
+    {
+        $pdo = $connection->getPdo();
+        $emulated = $pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES);
+        $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, true);
+
+        try {
+            $statement = $pdo->query($sql);
+            $row = $statement === false ? false : $statement->fetch(PDO::FETCH_ASSOC);
+        } catch (PDOException $exception) {
+            throw new QueryException((string) $connection->getName(), $sql, [], $exception);
+        } finally {
+            $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, $emulated);
+        }
+
+        if (! is_array($row)) {
+            throw new RuntimeException("The server returned nothing for [{$sql}].");
+        }
+
+        return array_change_key_case($row);
     }
 
     /**

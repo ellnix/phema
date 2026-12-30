@@ -17,3 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `phema:dump` writes the database structure to a PHP schema file (SQLite).
 - The schema file is updated after migrations, by default in the local environment.
 - MySQL and MariaDB support for `phema:dump` (#7).
+
+### Fixed
+
+- On PHP 8.3, `?` or `:name` in a default, comment or name could be rewritten while loading, or while reading MySQL and MariaDB.
+- Loading into PostgreSQL with `standard_conforming_strings` off no longer changes backslashes.
