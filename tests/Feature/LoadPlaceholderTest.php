@@ -2,11 +2,16 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Query\Expression;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Phema\Engines as PhemaEngines;
 use Phema\Load\Loader;
+use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
+use Phema\Read\MySqlInspector;
+use Phema\Read\SchemaReader;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\TestDatabase;
 
@@ -75,6 +80,172 @@ foreach ($plan->run as $engine) {
     });
 }
 
+/**
+ * Loads one table and returns what the load said, or null.
+ */
+function placeholderLoadFailure(TestDatabase $database, Closure $columns): ?string
+{
+    $schema = new class($columns) extends PhemaSchema
+    {
+        public function __construct(private readonly Closure $columns) {}
+
+        public function definition(): void
+        {
+            Schema::create('t', $this->columns);
+        }
+
+        public function migrations(): array
+        {
+            return [];
+        }
+    };
+
+    try {
+        app(Loader::class)->load(DB::connection($database->connection), $schema);
+    } catch (LoadFailed $exception) {
+        return $exception->getMessage();
+    }
+
+    return null;
+}
+
+function placeholderDatabase(string $engine, bool $emulated): TestDatabase
+{
+    return TestDatabase::fresh($engine, 'a', $emulated ? ['options' => [PDO::ATTR_EMULATE_PREPARES => true]] : []);
+}
+
+// The expressions are copied from the source database, where the right to add a column is not the
+// right to run SQL where the file is loaded.
+foreach ($plan->run as $engine) {
+    it("never runs a second statement out of an expression or a name on {$engine}", function (Closure $columns, bool $emulated) use ($engine) {
+        $database = placeholderDatabase($engine, $emulated);
+
+        try {
+            placeholderLoadFailure($database, $columns);
+
+            expect(DB::connection($database->connection)->getSchemaBuilder()->hasTable('injected'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    })->with([
+        // A backslash that one engine takes literally and another for an escape.
+        'a default' => [fn (Blueprint $table) => $table->string('c')->default(new Expression("('\\' || ')); create table injected (x int); -- ')"))],
+        'a default after a "?"' => [fn (Blueprint $table) => $table->string('c')->default(new Expression("('? \\' || ')); create table injected (x int); -- ')"))],
+        'a default in the other dialect' => [fn (Blueprint $table) => $table->string('c')->default(new Expression("(concat('\\'',')); create table injected (x int); -- '))"))],
+        'a generated column' => [fn (Blueprint $table) => $table->string('c')->storedAs("'\\'')); create table injected (x int); -- '")],
+        'the name of an enum column' => [fn (Blueprint $table) => $table->enum('c" in (\'z\'))); create table injected (x int); --', ['z'])],
+        'a collation name' => [fn (Blueprint $table) => $table->string('c')->collation("x'; create table injected (x int); -- ?")],
+        'a closed expression' => [fn (Blueprint $table) => $table->string('c')->default(new Expression("'a')); create table injected (x int); -- ?"))],
+    ])->with(['native prepares' => false, 'emulated prepares' => true]);
+
+    // A statement goes unprepared before PHP 8.4 where PDO would rewrite it. There, and with emulated
+    // prepares, a ";" in an expression cannot be told from the end of the statement.
+    it("loads an expression that holds a \";\" wherever it cannot end the statement on {$engine}", function (string $default, bool $emulated) use ($engine) {
+        $database = placeholderDatabase($engine, $emulated);
+        $unprepared = PHP_VERSION_ID < 80400 && $engine !== 'sqlite' && str_contains($default, '?');
+        $refused = $unprepared || ($emulated && $engine !== 'sqlite');
+
+        try {
+            $failure = placeholderLoadFailure($database, function (Blueprint $table) use ($default) {
+                $table->integer('k');
+                // Printed as it is, like the expressions of a schema file.
+                $table->string('c', 20)->default(DB::raw(str_contains($default, '?') ? "('a; b?')" : "('a; b')"));
+            });
+            $connection = DB::connection($database->connection);
+
+            if ($refused) {
+                expect($failure)->toContain('table [t]', '[c]', 'PHP 8.4')
+                    ->and($connection->getSchemaBuilder()->hasTable('t'))->toBeFalse();
+
+                return;
+            }
+
+            $connection->table('t')->insert(['k' => 1]);
+
+            expect($failure)->toBeNull()
+                ->and($connection->table('t')->value('c'))->toBe($default);
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    })->with(['plain' => 'a; b', 'with a "?"' => 'a; b?'])
+        ->with(['native prepares' => false, 'emulated prepares' => true]);
+
+    // MySQL and MariaDB take the prefix between backticks, which PDO does not know before 8.4.
+    it("refuses a table prefix that PDO would rewrite on {$engine}", function () use ($engine) {
+        $database = TestDatabase::fresh($engine, 'a', ['prefix' => 'a:x_']);
+
+        try {
+            $failure = placeholderLoadFailure($database, fn (Blueprint $table) => $table->integer('k'));
+            $read = fn () => (new SchemaReader)->read(
+                DB::connection($database->connection), (new PhemaEngines)->inspector(DB::connection($database->connection)), 'migrations',
+            );
+
+            if (PHP_VERSION_ID < 80400 && in_array($engine, ['mysql', 'mariadb'], true)) {
+                expect($failure)->toContain('table prefix')
+                    ->and($read)->toThrow(RuntimeException::class, 'table prefix');
+            } else {
+                expect($failure)->toBeNull();
+
+                // PostgreSQL has no inspector yet, and its double quotes are read correctly anyway.
+                if ($engine !== 'pgsql') {
+                    expect($read()->tables)->toHaveCount(1);
+                }
+            }
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+// SQLite would run the part before a ";" in such a name and drop the rest of the table without a word.
+foreach (array_intersect(['sqlite', 'pgsql'], $plan->run) as $engine) {
+    it("refuses an enum column whose name Laravel cannot write on {$engine}", function () use ($engine) {
+        $database = TestDatabase::fresh($engine, 'a');
+
+        try {
+            $failure = placeholderLoadFailure($database, function (Blueprint $table) {
+                $table->integer('k');
+                $table->enum('a"b', ['z']);
+            });
+
+            expect($failure)->toContain('table [t]', 'a"b', 'double quote')
+                ->and(DB::connection($database->connection)->getSchemaBuilder()->hasTable('t'))->toBeFalse();
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    });
+}
+
+foreach (array_intersect(['mysql', 'mariadb'], $plan->run) as $engine) {
+    // The statements that name a table or column switch emulation on for themselves.
+    it("reads names through the write connection and leaves the PDO as it was on {$engine}", function () use ($engine) {
+        $database = TestDatabase::fresh($engine, 'a');
+        $replica = TestDatabase::fresh($engine, 'b');
+
+        try {
+            $connection = DB::connection($database->connection);
+            $connection->statement("create table `a?` (`b:c` varchar(9) default 'x?')");
+            $config = config()->array("database.connections.{$database->connection}");
+            config(["database.connections.{$database->connection}" => [
+                ...$config, 'read' => ['database' => $replica->name], 'write' => ['database' => $database->name],
+            ]]);
+            DB::purge($database->connection);
+            $connection = DB::connection($database->connection);
+            $emulated = fn (): mixed => $connection->getPdo()->getAttribute(PDO::ATTR_EMULATE_PREPARES);
+            $before = $emulated();
+
+            // The problems come from the table definitions, and the default with a "?" from the server itself.
+            $inspector = new MySqlInspector;
+
+            expect($inspector->problems($connection))->toBe([])
+                ->and(data_get($inspector->columnFacts($connection), 'a?.b:c.default'))->toBe('x?')
+                ->and($emulated())->toBe($before);
+        } finally {
+            TestDatabase::dropAll([$database, $replica]);
+        }
+    });
+}
+
 if (! in_array('pgsql', $plan->run, true)) {
     return;
 }
@@ -109,6 +280,10 @@ it('keeps a backslash before a quote inside its string on a server that reads it
         expect($loaded->hasTable('injected'))->toBeFalse()
             ->and($loaded->getColumns('t')[0]['comment'])->toBe($schema::TEXT)
             ->and($connection->scalar('show standard_conforming_strings'))->toBe('off');
+
+        rescue(fn () => $connection->transaction(fn () => app(Loader::class)->load($connection, $schema)), report: false);
+
+        expect($connection->scalar('show standard_conforming_strings'))->toBe('off');
     } finally {
         TestDatabase::dropAll([$database]);
     }

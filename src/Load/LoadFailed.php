@@ -28,6 +28,14 @@ final class LoadFailed extends RuntimeException
         );
     }
 
+    public static function prefix(): self
+    {
+        return new self(
+            'Before PHP 8.4, PDO rewrites a "?" or ":" in the table prefix, which could reach another table. '
+            .'Use another prefix, or PHP 8.4 or later.'
+        );
+    }
+
     public static function currentSchema(): self
     {
         return new self('Phema cannot load on PostgreSQL because current_schema() is null.');

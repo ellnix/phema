@@ -12,7 +12,8 @@ use Phema\Model\ForeignKey;
 use Phema\Model\Index;
 use Phema\Model\Problem;
 use Phema\Model\Table;
-use Phema\MySqlTransport;
+use Phema\PdoParser;
+use Phema\SessionSettings;
 use RuntimeException;
 use UnexpectedValueException;
 
@@ -27,7 +28,11 @@ final class SchemaReader
      */
     public function read(Connection $connection, Inspector $inspector, string $migrationsTable): Database
     {
-        return MySqlTransport::utf8mb4($connection, fn (): Database => $this->readDatabase($connection, $inspector, $migrationsTable));
+        if (PdoParser::misreadsPrefix($connection)) {
+            throw new RuntimeException('Before PHP 8.4, PDO rewrites a "?" or ":" in the table prefix, which could read another table.');
+        }
+
+        return SessionSettings::reading($connection, fn (): Database => $this->readDatabase($connection, $inspector, $migrationsTable));
     }
 
     private function readDatabase(Connection $connection, Inspector $inspector, string $migrationsTable): Database

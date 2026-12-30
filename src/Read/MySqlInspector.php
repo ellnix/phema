@@ -13,7 +13,7 @@ use PDO;
 use PDOException;
 use Phema\Model\Index;
 use Phema\Model\Problem;
-use Phema\MySqlTransport;
+use Phema\SessionSettings;
 use RuntimeException;
 use UnexpectedValueException;
 
@@ -1300,7 +1300,7 @@ final class MySqlInspector implements Inspector
             throw new LogicException('MySqlInspector needs a MySQL or MariaDB connection.');
         }
 
-        return MySqlTransport::utf8mb4($connection, function () use ($connection, $read): mixed {
+        return SessionSettings::reading($connection, function () use ($connection, $read): mixed {
             $mode = $this->text($this->select($connection, 'select @@session.sql_mode as mode', scoped: false)[0], 'mode');
             $connection->statement("set session sql_mode = ''");
 
