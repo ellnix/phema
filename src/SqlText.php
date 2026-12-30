@@ -71,9 +71,15 @@ final class SqlText
 
             $escapeString = $driver === 'pgsql' && $kind === 'string' && strcasecmp($text[0], 'e') === 0;
 
-            // SQLite reads "$name(...)" as one variable, whatever the parentheses hold.
-            if ($driver === 'sqlite' && $kind === 'punct' && $text === '$') {
-                return 'has a "$"';
+            // SQLite reads "$name(...)", and the same after "@", ":" or "#", as one variable,
+            // whatever the parentheses hold.
+            if ($driver === 'sqlite' && $kind === 'punct' && in_array($text, ['$', '@', ':', '#'], true)) {
+                return "has a \"{$text}\" outside a string";
+            }
+
+            // With MariaDB's MSSQL mode "[...]" is a name, in which a parenthesis is a letter.
+            if ($mysql && $kind === 'punct' && ($text === '[' || $text === ']')) {
+                return "has a \"{$text}\" outside a string";
             }
 
             if ($kind !== 'punct') {

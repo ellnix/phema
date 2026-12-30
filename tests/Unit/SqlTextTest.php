@@ -39,6 +39,10 @@ it('confines an expression to its place', function (string $sql, string $drivers
     'a nested comment' => ['(1 /* /* */ ) */)', 'pgsql'],
     'bytes that are not UTF-8' => ["'\xbf\x27'", ''],
     'a NUL byte' => ["'a\0'", 'mysql mariadb'],
+    'brackets around a parenthesis' => ['(1 [(] )', ''],
+    'a JSON path in a string' => ["json_extract(a, '$[0]')", 'mysql mariadb pgsql sqlite'],
+    'a variable that takes parentheses' => ['(@a(x) )', 'mysql mariadb pgsql'],
+    'an array' => ['(ARRAY[1,2])', 'pgsql sqlite'],
 ]);
 
 it('leaves bare only what cannot say more than a value', function (string $sql, bool $bare) {
