@@ -138,6 +138,16 @@ final readonly class SchemaFile
     }
 
     /**
+     * Changes when the content does; null while there is no file.
+     */
+    public function hash(): ?string
+    {
+        $path = $this->path();
+
+        return $this->files->isFile($path) ? ($this->files->hash($path, 'xxh128') ?: null) : null;
+    }
+
+    /**
      * The path as a message shows it: from the application's base, if inside.
      */
     public function displayPath(): string

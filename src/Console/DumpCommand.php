@@ -9,6 +9,7 @@ use Illuminate\Database\DatabaseManager;
 use InvalidArgumentException;
 use Phema\Dump\Dumper;
 use Phema\Dump\DumpFailed;
+use Phema\Dump\DumpSummary;
 use Phema\Dump\SchemaFile;
 use Phema\Flags;
 use Phema\Translate\Translation;
@@ -32,13 +33,12 @@ final class DumpCommand extends Command
 
             $name = $this->option('database');
             $connection = $databases->connection(is_string($name) ? $name : null);
-            $path = $file->path();
-            $before = is_file($path) ? hash_file('xxh128', $path) : null;
+            $before = $file->hash();
 
             $translation = $dumper->dump($connection);
             $display = OutputFormatter::escape($file->displayPath());
 
-            $this->components->info(hash_file('xxh128', $path) === $before
+            $this->components->info($file->hash() === $before
                 ? "[{$display}] is already up to date."
                 : "Schema dumped to [{$display}].");
             $this->summarize($translation, $connection->getTablePrefix());
@@ -57,18 +57,8 @@ final class DumpCommand extends Command
 
     private function summarize(Translation $translation, string $prefix): void
     {
-        if ($translation->leftOut !== []) {
-            $this->line('Left out by "ignore":');
-
-            foreach ($translation->leftOut as $key) {
-                $this->line('  '.OutputFormatter::escape(DumpFailed::visible($key)));
-            }
-        }
-
-        $count = $translation->unprefixedTables;
-
-        if ($count > 0) {
-            $this->line("{$count} ".($count === 1 ? 'table' : 'tables')." without the [{$prefix}] prefix ".($count === 1 ? 'is' : 'are').' not in the file.');
+        foreach (DumpSummary::lines($translation, $prefix) as $line) {
+            $this->line($line);
         }
     }
 }
