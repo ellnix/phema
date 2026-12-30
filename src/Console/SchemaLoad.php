@@ -9,7 +9,6 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\ConfigurationUrlParser;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Phema\Dump\SchemaFile;
 use Phema\Load\DatabaseNotEmpty;
@@ -17,7 +16,6 @@ use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
 use Phema\Read\ExtensionTables;
-use ReflectionMethod;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
@@ -85,15 +83,15 @@ final readonly class SchemaLoad
     }
 
     /**
-     * Laravel releases differ in whether a migration run through "::read" stays
-     * there or writes through the plain name, which would set up two databases.
+     * Some Laravel releases run a migration on the plain name although "::read"
+     * was asked for, which would set up two databases.
      */
     private function migratesElsewhere(string $name): ?string
     {
         [$base, $type] = [Str::before($name, '::'), str_contains($name, '::') ? Str::after($name, '::') : null];
         $config = $this->settings($base);
 
-        if ($type !== 'read' || ! isset($config['read']) || $this->migrationsStayOn($this->connection($name))) {
+        if ($type !== 'read' || ! isset($config['read'])) {
             return null;
         }
 
@@ -101,32 +99,12 @@ final readonly class SchemaLoad
 
         foreach ($this->entries($config, 'write') as $write) {
             if ($this->server($config, $write) !== $read) {
-                return "This Laravel release runs the migrations of [{$name}] on [{$base}], which is configured differently. "
+                return "Migrations of [{$name}] may run on the write server of [{$base}], which is configured differently. "
                     ."Use [{$base}], without \"::read\".";
             }
         }
 
         return null;
-    }
-
-    /**
-     * Asks the migrator itself what a migration would see as the default connection.
-     */
-    private function migrationsStayOn(Connection $connection): bool
-    {
-        $probe = new class
-        {
-            public ?string $connection = null;
-
-            public function up(): void
-            {
-                $this->connection = DB::getDefaultConnection();
-            }
-        };
-
-        (new ReflectionMethod($this->migrator, 'runMethod'))->invoke($this->migrator, $connection, $probe, 'up');
-
-        return $probe->connection === $connection->getNameWithReadWriteType();
     }
 
     /**
@@ -191,6 +169,8 @@ final readonly class SchemaLoad
         bool $afterWipe = false,
     ): bool {
         // A read server may lag behind, and Laravel 12 asks it whether a table exists.
+        // Left set for the rest of the process, so that migrate has it too: it only
+        // moves reads to the write server.
         $connection->useWriteConnectionWhenReading();
 
         try {

@@ -116,8 +116,7 @@ foreach (Engines::only('pgsql')->run as $engine) {
 }
 
 foreach ($plan->run as $engine) {
-    // Whether Laravel keeps the migrations of "::read" there depends on its release.
-    test("{$engine}: the setup commands never set up two databases through ::read", function (string $command) use ($engine) {
+    test("{$engine}: the setup commands refuse a ::read that is configured unlike the write server", function (string $command) use ($engine) {
         SetupApp::run($engine, function (SetupApp $app) use ($command): void {
             $write = $app->database('a');
             $read = $app->database('b');
@@ -127,16 +126,12 @@ foreach ($plan->run as $engine) {
             $output = Artisan::output();
             reconfigure($write, ['read' => null, 'write' => null]);
 
-            expect(SetupApp::schema($write)->hasTable('later'))->toBeFalse()
-                ->and(SetupApp::schema($write)->hasTable('load_parents'))->toBeFalse();
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('may run on the write server')->toContain('without "::read"');
 
-            if ($exit === 0) {
-                expect(SetupApp::schema($read)->hasTable('load_parents'))->toBeTrue()
-                    ->and(SetupApp::schema($read)->hasTable('later'))->toBeTrue();
-            } else {
-                expect($output)->toContain('Nothing was')
-                    ->and(SetupApp::schema($read)->hasTable('load_parents'))->toBeFalse()
-                    ->and(SetupApp::schema($read)->hasTable('migrations'))->toBeFalse();
+            foreach ([$write, $read] as $database) {
+                expect(SetupApp::schema($database)->hasTable('load_parents'))->toBeFalse()
+                    ->and(SetupApp::schema($database)->hasTable('migrations'))->toBeFalse();
             }
         });
     })->with(['phema:setup', 'phema:setup:fresh']);
