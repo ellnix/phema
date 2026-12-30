@@ -60,7 +60,7 @@ The file is deterministic: the same structure, migrations and settings give the 
 - Laravel 12.20 or newer, or Laravel 13. Laravel 12.20 is the declared minimum; the oldest version the tests run on is 12.77.
 - MySQL 8.0, MariaDB 10.6, PostgreSQL 14 or SQLite 3.37, or newer
 
-Phema does not dump SQL Server, and loading into it is not tested.
+Phema does not dump SQL Server. Loading into it is not tested, and a table with an expression, even `useCurrent()`, is refused.
 
 ## Installation
 
@@ -331,9 +331,11 @@ Also refused:
 - an enum column whose name has a double quote, on PostgreSQL and SQLite
 - before PHP 8.4, a table prefix with `?` or `:`, on MySQL and MariaDB. `phema:dump` refuses it too
 
+`phema:dump` does not report the two `;` cases, because they depend on the PHP version and the connection that load the file.
+
 ## When a setup is refused
 
-`phema:setup:fresh` checks what it can before it drops anything, and then drops nothing. That is not every way a load can fail. It refuses when:
+`phema:setup:fresh` checks what it can first, and drops nothing if a check fails. These checks do not catch every way a load can fail. It refuses when:
 
 - the schema file is missing, is not valid PHP, does not return a Phema schema, or lists something else than migration names. Errors inside `definition()`, including a [refused expression](#a-load-refuses-an-expression) or enum column, only show during the load, after the wipe
 - the connection can reach more than one server: a list under `write`, or several hosts
@@ -348,7 +350,7 @@ Also refused:
 
 `phema:setup` shares the rules about reaching one server: it refuses a list under `write`, several hosts, and a `::read` connection that is configured differently from the write server. Several `read` servers beside one `write` server are fine. On Laravel 12, `phema:setup` then needs the database to exist on the read server too. Where it does not yet, create it on the write server and run `phema:setup --database=name::write`.
 
-`phema:load` and `phema:setup` also refuse the `NO_BACKSLASH_ESCAPES` SQL mode, and PostgreSQL without a current schema.
+`phema:load` and `phema:setup` also refuse the `NO_BACKSLASH_ESCAPES` SQL mode, PostgreSQL without a current schema, and a [refused table prefix](#a-load-refuses-an-expression).
 
 ## Acknowledgements
 
