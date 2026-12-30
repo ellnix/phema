@@ -65,6 +65,12 @@ final class SetupFreshCommand extends Command
         }
 
         $name = $load->connectionName($this->option('database'));
+        $ambiguous = $load->severalServers($name);
+
+        if ($ambiguous !== null) {
+            return $this->refuse("{$ambiguous} Nothing was dropped.");
+        }
+
         $target = WipeTarget::of($databases, $name);
 
         // db:wipe would only fail here after it has dropped the tables.

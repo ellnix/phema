@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Load a PHP schema into an empty database with `phema:load`.
 - `phema:setup` loads the schema into a new database, creating it if you agree, and runs the pending migrations. It refuses a database that has tables unless given `--ignore-existing-tables`.
 - `phema:setup:fresh` drops all tables and sets the database up again.
+- `phema:setup` and `phema:setup:fresh` refuse a connection that can reach more than one server.
 - Record loaded migrations so later migration runs continue from the correct batch.
 - `phema:dump` writes the database structure to a PHP schema file (SQLite).
 - The schema file is updated after migrations, by default in the local environment.

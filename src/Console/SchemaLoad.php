@@ -8,6 +8,7 @@ use Illuminate\Console\View\Components\Factory;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Migrations\Migrator;
+use Illuminate\Support\ConfigurationUrlParser;
 use Phema\Dump\SchemaFile;
 use Phema\Load\DatabaseNotEmpty;
 use Phema\Load\Loader;
@@ -37,6 +38,46 @@ final readonly class SchemaLoad
     public function connectionName(mixed $option): string
     {
         return is_string($option) && $option !== '' ? $option : (string) $this->connections->getDefaultConnection();
+    }
+
+    /**
+     * Why the setup commands cannot know which server they would work on. Laravel
+     * picks from a list on every connect, so one step may reach another server
+     * than the last. Several read servers under a plain name are fine: what the
+     * commands do there goes to the write server.
+     */
+    public function severalServers(string $name): ?string
+    {
+        [$base, $type] = explode('::', $name, 2) + [1 => null];
+        /** @var array<string, mixed>|null $settings */
+        $settings = config("database.connections.{$base}");
+
+        if ($settings === null) {
+            return null;
+        }
+
+        $config = (new ConfigurationUrlParser)->parseConfiguration($settings);
+        // Without "read", Laravel ignores "write" as well. A plain PostgreSQL
+        // name also reaches the "direct" endpoint, if there is one.
+        $types = match (true) {
+            $type === 'direct' => ['direct'],
+            $type !== null => isset($config['read']) ? [$type] : [null],
+            default => [isset($config['read']) ? 'write' : null, ...(($config['driver'] ?? null) === 'pgsql' && ! empty($config['direct']) ? ['direct'] : [])],
+        };
+
+        foreach ($types as $key) {
+            $override = $key === null ? [] : (array) ($config[$key] ?? []);
+            $entries = isset($override[0]) ? array_values($override) : [$override];
+            $hosts = (array) (((array) $entries[0])['host'] ?? $config['host'] ?? []);
+
+            if (count($entries) > 1 || count(array_unique($hosts, SORT_REGULAR)) > 1) {
+                return "The [{$name}] connection can reach more than one server"
+                    .($key === null ? '' : " through \"{$key}\"").', and Laravel picks one at random on each connect. '
+                    .'Use a connection with a single server.';
+            }
+        }
+
+        return null;
     }
 
     public function connection(string $name): Connection
