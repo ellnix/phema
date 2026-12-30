@@ -144,7 +144,7 @@ Loads the schema file and then runs `migrate`.
 
 ### `phema:setup:fresh`
 
-Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `migrate`. `--drop-views` drops views too, and `--drop-types` drops types (PostgreSQL only). It asks for confirmation only in production; everywhere else, staging included, it drops without asking. `--force` skips the question, as for `phema:setup`.
+Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `migrate`. `--drop-views` drops views too, and `--drop-types` drops types (PostgreSQL only). It asks for confirmation only in production; everywhere else, staging included, it drops without asking. `--force` skips the question and creates a missing database without asking, as for `phema:setup`.
 
 **What it drops** is more than the tables Phema knows:
 
@@ -152,7 +152,7 @@ Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `
 - on PostgreSQL, the tables of every schema in the `search_path`, together with whatever depends on them
 - on SQLite, everything in the database file, including views and triggers
 
-**What stays**, except in a SQLite file: views without `--drop-views` (on PostgreSQL, those that depend on a dropped table go anyway), functions, procedures, events, and on PostgreSQL the tables under `dont_drop` in the connection, by default `spatial_ref_sys`.
+**What stays**, except in a SQLite file: views without `--drop-views`, functions, procedures and events. On PostgreSQL also types without `--drop-types`, sequences of their own, materialized views even with `--drop-views`, and the tables under `dont_drop` in the connection, by default `spatial_ref_sys`. Views that depend on a dropped PostgreSQL table, materialized ones included, go with it.
 
 **Before it drops anything** it prints the connection, the database and the kinds of objects it will drop, also with `--quiet`. With `--silent` it shows nothing at all. It drops nothing when it cannot be sure, see [When a setup is refused](#when-a-setup-is-refused). If the load fails after the wipe, the old tables are gone.
 
@@ -182,6 +182,8 @@ PHEMA_AUTO_DUMP_ON_MIGRATION=false
 The file is updated when a migration command ends. Only the default connection counts.
 
 If a migration, or the command that ran it, fails after a migration has begun, the old file stays and a warning says so. When no migration had finished, the warning says the file "may be out of date": a failed migration can leave changes behind, unless the database rolled it back.
+
+Do not commit a file dumped while a migration is half applied: it holds the table but not the migration, so `phema:setup` fails on it. Fix the migration and run it first; the file is then updated.
 
 After `migrate:reset` the file describes an empty database, because the database is empty.
 
@@ -265,7 +267,7 @@ A file from one engine loads on the others if it uses only what they all accept:
 - names are at most 63 bytes long and do not differ only in case
 - indexed columns have a bounded length, and an index is at most 3,072 bytes on MySQL and MariaDB
 
-Outside that, loading fails with an error, or Laravel ignores the feature, as it does with `unsigned` and comments on SQLite. Some ignored features change behaviour: PostgreSQL and SQLite drop `ON UPDATE CURRENT_TIMESTAMP`, and MySQL and MariaDB drop identity on a column outside the primary key, `nulls not distinct` and deferrable keys. Full-text and spatial indexes do not load on SQLite, and a collation such as `utf8mb4_bin` only exists on MySQL and MariaDB.
+Outside that, loading fails with an error, or Laravel ignores the feature, as it does with `unsigned` and comments on SQLite. Some ignored features change behaviour: PostgreSQL and SQLite drop `ON UPDATE CURRENT_TIMESTAMP` and make invisible columns visible; MySQL, MariaDB and SQLite drop identity on a column outside the primary key, `nulls not distinct` and deferrable keys. Full-text and spatial indexes do not load on SQLite, and a collation such as `utf8mb4_bin` only exists on MySQL and MariaDB.
 
 When a table uses `geometry`, `geography` or `vector`, loading on PostgreSQL creates the `postgis` or `vector` extension first.
 
@@ -333,7 +335,7 @@ Loading needs the privileges your migrations need.
 
 `phema:setup` shares the rules about reaching one server: it refuses a list under `write`, several hosts, and a `::read` connection that is configured differently from the write server. Several `read` servers beside one `write` server are fine. On Laravel 12, `phema:setup` then needs the database to exist on the read server too. Where it does not yet, create it on the write server and run `phema:setup --database=name::write`.
 
-`phema:load` refuses the `NO_BACKSLASH_ESCAPES` SQL mode too.
+`phema:load` and `phema:setup` also refuse the `NO_BACKSLASH_ESCAPES` SQL mode, and PostgreSQL without a current schema.
 
 ## Acknowledgements
 
