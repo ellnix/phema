@@ -50,6 +50,19 @@ final class Postgres
         return (int) self::database('select 1')->serverVersion();
     }
 
+    public static function connectionNamed(string $name): Connection
+    {
+        return DB::connection($name);
+    }
+
+    /**
+     * Opens the connection anew, so that settings of the database take effect.
+     */
+    public static function reconnect(string $name): void
+    {
+        DB::purge($name);
+    }
+
     public static function connection(TestDatabase $database): Connection
     {
         return DB::connection($database->connection);

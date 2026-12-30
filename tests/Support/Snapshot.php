@@ -57,6 +57,7 @@ final class Snapshot
         $migrations = $connection->getTablePrefix().'migrations';
         $dump = self::pgDump($connection, [
             '--schema-only',
+            '--encoding=UTF8',
             // 2.3: grants and owners, and tablespaces.
             '--no-owner',
             '--no-privileges',
