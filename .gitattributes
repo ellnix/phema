@@ -8,6 +8,7 @@
 /.editorconfig     export-ignore
 /.github           export-ignore
 /CHANGELOG.md      export-ignore
+/RELEASING.md      export-ignore
 /composer.lock     export-ignore
 /phpunit.xml.dist  export-ignore
 /phpstan.neon.dist export-ignore
