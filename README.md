@@ -174,7 +174,7 @@ If the load fails after the wipe, the old tables are gone.
 | `schema_file` | `database/schema.php`. A relative path starts at the application's directory. | `PHEMA_SCHEMA_FILE` |
 | `ignore` | `[]`, see below. | none |
 
-The two switches take `true`, `false`, `on`, `off`, `yes`, `no`, `1` or `0`. Anything else is reported as an error.
+The two switches take `true`, `false`, `on`, `off`, `yes`, `no`, `1` or `0`; an empty value counts as off. Anything else is reported as an error.
 
 For example, to stop the automatic update on one machine, add this to its `.env`:
 
