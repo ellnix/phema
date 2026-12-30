@@ -191,10 +191,7 @@ foreach ($plan->run as $engine) {
             } else {
                 expect($failure)->toBeNull();
 
-                // PostgreSQL has no inspector yet, and its double quotes are read correctly anyway.
-                if ($engine !== 'pgsql') {
-                    expect($read()->tables)->toHaveCount(1);
-                }
+                expect($read()->tables)->toHaveCount(1);
             }
         } finally {
             TestDatabase::dropAll([$database]);
