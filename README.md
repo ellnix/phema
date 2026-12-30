@@ -46,6 +46,8 @@ This one comes from SQLite. The same migrations on another engine give a file th
 
 The file is deterministic: the same structure, migrations and settings give the same bytes, so it only changes in git when your database does.
 
+The file holds structure only. Rows that your migrations insert are not in it, and those migrations count as run after a load. Put such data in a seeder.
+
 > [!WARNING]
 > `schema.php` is PHP that runs when you load it. Trust it, and review it, like a migration.
 >
@@ -73,7 +75,7 @@ php artisan vendor:publish --tag=phema-config
 
 ## Everyday use
 
-In your local environment there is nothing to do. When you run a migration command, Phema updates `database/schema.php`:
+In your local environment you usually have nothing to do. When you run a migration command, Phema updates `database/schema.php`:
 
 ```bash
 php artisan migrate
@@ -84,6 +86,8 @@ Schema dumped to [database/schema.php].
 ```
 
 Commit the file together with your migrations.
+
+If the database holds something that cannot be dumped, such as a view, `migrate` still succeeds, the old file stays and the list of problems is printed. See [What cannot be dumped](#what-cannot-be-dumped).
 
 To write it for the first time, or after a change made without migrations:
 
@@ -97,7 +101,7 @@ To set up a new database from it:
 php artisan phema:setup
 ```
 
-This loads the file and then runs `migrate`, so migrations that are newer than the file run as usual.
+This loads the file and then runs `migrate`, so migrations that the file does not list run as usual.
 
 To drop everything and start again:
 
@@ -105,13 +109,15 @@ To drop everything and start again:
 php artisan phema:setup:fresh
 ```
 
+Tests that use `RefreshDatabase` do not load this file: they run `migrate:fresh`.
+
 ## Commands
 
 Every command takes `--database=` to choose a connection. There is one schema file, so `phema:dump --database=other` overwrites it with the structure of `other`.
 
 ### `phema:dump`
 
-Writes the structure of the database, and the names of the migrations that have run, to the schema file. It says whether the file changed, what the `ignore` setting left out, and how many tables it skipped for lacking the connection's prefix.
+Writes the structure of the database, and the names of the migrations that have run, to the schema file. With read and write servers, it reads from the write server. It says whether the file changed, what the `ignore` setting left out, and how many tables it skipped for lacking the connection's prefix.
 
 If anything cannot be written into the file, it lists all of it, leaves the old file alone and exits with status 1. See [What cannot be dumped](#what-cannot-be-dumped).
 
@@ -119,7 +125,9 @@ If anything cannot be written into the file, it lists all of it, leaves the old 
 
 Loads the schema file and records its migrations, without running any migration.
 
-It refuses a database that already has tables; `--force` loads anyway. It never drops or changes an existing table, so loading over a table of the same name fails.
+It refuses a database that already has tables; `--force` loads anyway, as `--ignore-existing-tables` does for `phema:setup`. It never drops or changes an existing table, so loading over a table of the same name fails. Unlike `phema:setup`, it does not ask in production and does not offer to create a missing database.
+
+It loads structure, not rows: a migration that also inserted rows is recorded as run, so its table stays empty.
 
 Each migration is recorded as a batch of its own, so `migrate:rollback` afterwards rolls back one migration at a time.
 
@@ -129,14 +137,14 @@ On PostgreSQL and SQLite a failed load leaves nothing behind. MySQL and MariaDB 
 
 Loads the schema file and then runs `migrate`.
 
-- It never drops anything, and stops if the database already has tables. `--ignore-existing-tables` loads anyway.
+- It never drops anything, and stops if the database already has tables. `--ignore-existing-tables` loads anyway, as `--force` does for `phema:load`.
 - Like `migrate`, it offers to create a missing database.
-- It refuses a connection that can reach more than one server, see [Read and write servers](#read-and-write-servers).
+- It refuses a connection that can reach more than one server, see [When a setup is refused](#when-a-setup-is-refused).
 - It asks for confirmation in production, that is when `APP_ENV` is exactly `production`. `--force` skips that question, and also creates a missing database without asking. `--force` never skips the check for existing tables.
 
 ### `phema:setup:fresh`
 
-Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `migrate`. `--drop-views` drops views too, and `--drop-types` drops types (PostgreSQL only). It asks for confirmation in production, like `phema:setup`; `--force` skips that question, and also creates a missing database without asking.
+Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `migrate`. `--drop-views` drops views too, and `--drop-types` drops types (PostgreSQL only). It asks for confirmation only in production; everywhere else, staging included, it drops without asking. `--force` skips the question, as for `phema:setup`.
 
 **What it drops** is more than the tables Phema knows:
 
@@ -144,22 +152,9 @@ Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `
 - on PostgreSQL, the tables of every schema in the `search_path`, together with whatever depends on them
 - on SQLite, everything in the database file, including views and triggers
 
-**Before it drops anything** it prints what the server says will be dropped, also with `--quiet`. With `--silent` it shows nothing at all.
+**What stays**, except in a SQLite file: views without `--drop-views` (on PostgreSQL, those that depend on a dropped table go anyway), functions, procedures, events, and on PostgreSQL the tables under `dont_drop` in the connection, by default `spatial_ref_sys`.
 
-**It refuses, without dropping anything,** when it cannot be sure:
-
-- the schema file is missing or unusable
-- the connection can reach more than one server: a list under `write`, or several hosts
-- a `::read` connection is configured differently from the write server
-- the load would go to another database or schema than the one that is wiped
-- a relative SQLite path is used and the command runs outside the application's directory
-- the SQLite path is a `file:` URI
-- the SQLite database is in use by another writer, or by anyone while it is in WAL mode
-- `--drop-types` is given for another engine than PostgreSQL
-- `DB::prohibitDestructiveCommands()` is on
-- the load would be refused anyway, as under the `NO_BACKSLASH_ESCAPES` SQL mode, or on PostgreSQL without a current schema
-
-If the load fails after the wipe, the old tables are gone.
+**Before it drops anything** it prints the connection, the database and the kinds of objects it will drop, also with `--quiet`. With `--silent` it shows nothing at all. It drops nothing when it cannot be sure, see [When a setup is refused](#when-a-setup-is-refused). If the load fails after the wipe, the old tables are gone.
 
 `phema:setup` and `phema:setup:fresh` never load Laravel's own `database/schema/*.sql` dumps.
 
@@ -181,6 +176,54 @@ For example, to stop the automatic update on one machine, add this to its `.env`
 ```
 PHEMA_AUTO_DUMP_ON_MIGRATION=false
 ```
+
+## Limits of the automatic update
+
+The file is updated when a migration command ends. Only the default connection counts.
+
+If a migration or the command that ran it fails after at least one migration has finished, the old file stays and a warning says so.
+
+After `migrate:reset` the file describes an empty database, because the database is empty.
+
+In these cases the file is left as it was **without a word**. Run `php artisan phema:dump` after them:
+
+- the process was killed, or something in it called `exit()`, before the command ended
+- the migrations were started from a web request, not from the console
+- a migration failed after changing the database, and no other migration of that run had finished before it
+- the migrations ran inside a command that keeps running, such as `queue:work` or `schedule:work`: the file is updated only if that command ends normally, not if it is killed. An interactive `tinker` session never updates it
+- a `CommandFinished` listener of your application threw or returned `false`, which keeps the end of the command from Phema
+- `migrate:fresh` emptied the database and then failed before any migration ran, for example on a `database/schema/*.sql` file that does not load
+
+One case does the opposite and writes the file. If a command of your own runs `migrate:refresh` with `$this->call()`, catches a failure between the rollback and the new migration run, and still succeeds, the emptied database is dumped: the file then describes an empty database. Fix the migration and migrate again, or restore the file from git.
+
+## What cannot be dumped
+
+Phema writes only what the schema builder can create again exactly, apart from the [differences below](#differences-after-a-load). The only raw SQL in the file is a database expression: inside `DB::raw()` for a default, and as the argument of `storedAs()` or `virtualAs()` for a generated column. Anything else stops the dump with a list:
+
+```
+Phema cannot describe 2 parts of this database. database/schema.php was not changed.
+
+  index:posts.posts_title_recent   has a WHERE clause
+  view:monthly_report              views are not supported
+
+To leave them out, add these keys to "ignore" in config/phema.php.
+If your application depends on them, use Laravel's schema:dump instead.
+```
+
+The main cases:
+
+- views, triggers, functions, procedures and events
+- check constraints, other than the ones `enum()` creates
+- enum types, domains, sequences of their own, exclusion constraints, row-level security and table inheritance
+- partitions and virtual tables
+- indexes on an expression, on part of a column, with a condition or in descending order
+- column types without an exact builder method, such as `longblob`, `bit`, `money`, arrays, `numeric` without a precision, or `varchar(100)` on SQLite
+- foreign keys into another schema or to a table outside the prefix, and tables in other schemas of a PostgreSQL `search_path`
+- names that contain a dot or ` as `, which Laravel would read as two names
+
+Phema reads only the connection's current database or schema and, with a table prefix, only the tables that carry it.
+
+**Use Laravel's [`schema:dump`](https://laravel.com/docs/migrations#squashing-migrations) instead** if your application depends on any of these. It uses the database's own dump tool and keeps far more, such as views, triggers and functions, in the SQL of that one engine. Scheduled events of MySQL and MariaDB are not included.
 
 ## Ignoring objects
 
@@ -209,39 +252,11 @@ A `*` matches any text. You rarely have to work a key out: when a dump fails, it
 
 Other kinds follow the same pattern, such as `check`, `option`, `partition`, `function`, `procedure`, `sequence`, `type` and `event`.
 
-- Only the named part is left out. Ignoring `partition:events` keeps `events` as an ordinary table. A partitioned table on PostgreSQL has one table for each partition, so to leave all of it out use `table:events*`.
+- Only the named part is left out. Ignoring `partition:events` keeps `events` as an ordinary table. A partitioned table on PostgreSQL has one table for each partition, so to leave all of it out use `table:events*`. That also matches a table such as `events_archive`.
+- After a load, whatever was left out does not exist, and the migration that created it counts as run. You have to create it yourself. The same goes for tables a migration creates on another connection.
 - A primary key is named by its table alone, and `index:` patterns never match it.
 - What depends on an ignored part is reported as a problem of its own: an index or foreign key that uses an ignored column, a foreign key to an ignored table, an expression that mentions an ignored column, and so on. Ignore those too, or keep the part.
 - Each dump lists what was left out. The file itself holds no trace of it.
-
-## What cannot be dumped
-
-Phema writes only what the schema builder can create again exactly. The only raw SQL in the file is a database expression: inside `DB::raw()` for a default, and as the argument of `storedAs()` or `virtualAs()` for a generated column. Anything else stops the dump with a list:
-
-```
-Phema cannot describe 2 parts of this database. database/schema.php was not changed.
-
-  index:posts.posts_title_recent   has a WHERE clause
-  view:monthly_report              views are not supported
-
-To leave them out, add these keys to "ignore" in config/phema.php.
-If your application depends on them, use Laravel's schema:dump instead.
-```
-
-The main cases:
-
-- views, triggers, functions, procedures and events
-- check constraints, other than the ones `enum()` creates
-- enum types, domains, sequences of their own, exclusion constraints, row-level security and table inheritance
-- partitions and virtual tables
-- indexes on an expression, on part of a column, with a condition or in descending order
-- column types without an exact builder method, such as `longblob`, `bit`, `money`, arrays, `numeric` without a precision, or `varchar(100)` on SQLite
-- foreign keys into another schema or to a table outside the prefix, and tables in other schemas of a PostgreSQL `search_path`
-- names that contain a dot or ` as `, which Laravel would read as two names
-
-Phema reads only the connection's current database or schema and, with a table prefix, only the tables that carry it.
-
-**Use Laravel's [`schema:dump`](https://laravel.com/docs/migrations#squashing-migrations) instead** if your application depends on any of these. It keeps everything your database server can express, in the SQL of that one engine.
 
 ## Loading on another engine
 
@@ -251,11 +266,11 @@ A file from one engine loads on the others if it uses only what they all accept:
 - names are at most 63 bytes long and do not differ only in case
 - indexed columns have a bounded length, and an index is at most 3,072 bytes on MySQL and MariaDB
 
-Outside that, loading fails with an error, or Laravel ignores the feature, as it does with `unsigned` and comments on SQLite. Full-text and spatial indexes do not load on SQLite, and a collation such as `utf8mb4_bin` only exists on MySQL and MariaDB.
+Outside that, loading fails with an error, or Laravel ignores the feature, as it does with `unsigned` and comments on SQLite. Some ignored features change behaviour: PostgreSQL and SQLite drop `ON UPDATE CURRENT_TIMESTAMP`, and MySQL and MariaDB drop identity on a column outside the primary key, `nulls not distinct` and deferrable keys. Full-text and spatial indexes do not load on SQLite, and a collation such as `utf8mb4_bin` only exists on MySQL and MariaDB.
 
 When a table uses `geometry`, `geography` or `vector`, loading on PostgreSQL creates the `postgis` or `vector` extension first.
 
-A team should dump from one engine. MySQL and MariaDB developers who run the same migrations, with `collation` set in the connection, get the same file, unless a migration uses raw expressions, declares `char(36)` itself, or writes `restrict` on a foreign key. SQLite in particular does not keep string lengths, integer sizes or comments, so a file dumped there differs from one dumped on a server. Developers who run SQLite beside a team on another engine should turn the automatic update off.
+A team should dump from one engine. MySQL and MariaDB developers who run the same migrations, with `collation` set in the connection, get the same file, unless a migration uses raw expressions, declares `char(36)` itself, or writes `restrict` on a foreign key. SQLite in particular does not keep string lengths, integer sizes or comments, so a file dumped there differs from one dumped on a server. Developers who run SQLite beside a team on another engine should [turn the automatic update off](#configuration).
 
 ## Differences after a load
 
@@ -270,9 +285,10 @@ Dumped and loaded on the same engine, the structure is the same, except for this
 | MySQL, MariaDB | no row format, while the connection's `engine` setting names one | that row format |
 | MariaDB | a foreign key with `RESTRICT` or `NO ACTION` | no action written, which MariaDB treats the same |
 | SQLite | an inline `UNIQUE` | a unique index with Laravel's usual name |
-| SQLite | `int`, `tinyint`, `smallint`, `mediumint` or `bigint` | `integer`, which stores the same values |
+| SQLite | `int`, `tinyint`, `smallint`, `mediumint` or `bigint` outside the primary key; inside it they cannot be dumped | `integer`, which stores the same values |
 | SQLite | `INTEGER PRIMARY KEY` without `AUTOINCREMENT` | with it: the highest deleted id is not used again |
 | SQLite | type names in capitals | lower case |
+| SQLite | a foreign key with a name | the same key without it |
 
 On another engine, `char(36)` from MySQL or older MariaDB becomes a native UUID column where there is one, which rejects other text, and `numeric` from SQLite becomes `decimal` with precision 38 and scale 10.
 
@@ -288,45 +304,37 @@ GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, EXECUTE ON your_database.* TO 'your_use
 
 A user without `TRIGGER`, `EVENT` or `EXECUTE` does not see triggers, events or routines, and the dump leaves them out **without saying so**.
 
+A user with privileges on single tables gets a file with only those tables, also without a word.
+
 MariaDB also hides foreign keys from a user with neither `REFERENCES` nor `SHOW VIEW`. The dump then stops and says so.
 
 Loading needs the privileges your migrations need.
 
 ## Server settings
 
-- MySQL and MariaDB: Phema does not load while the `NO_BACKSLASH_ESCAPES` SQL mode is on, because defaults and comments would be damaged.
 - MySQL: with `sql_generate_invisible_primary_key` on, the server adds a key to each loaded table that has none.
 - PostgreSQL: a load runs in one transaction and locks every table it creates. With default settings, a schema of well over a thousand tables needs a higher `max_locks_per_transaction`.
 - PostGIS on Laravel 12: `phema:setup:fresh --drop-views` fails on the views of the extension, and nothing is dropped. Leave out `--drop-views`.
 <!-- To add before release: which expressions and enum column names a load refuses (#34). -->
 
-## Read and write servers
+## When a setup is refused
 
-- `phema:dump` reads the structure from the write server.
-- `phema:setup` and `phema:setup:fresh` need to reach one server: they refuse a connection with a list under `write` or with several hosts, and a `::read` connection that is configured differently from the write server.
-- Several `read` servers beside one `write` server are fine. On Laravel 12, `phema:setup` then needs the database to exist on the read server too. Where it does not yet, create it on the write server and run `phema:setup --database=name::write`.
+`phema:setup:fresh` drops nothing when it cannot be sure that it will drop the right thing and be able to load afterwards. It refuses when:
 
-## SQLite
+- the schema file is missing, is not valid PHP, does not return a Phema schema, or lists something else than migration names. Errors inside `definition()` only show during the load, after the wipe
+- the connection can reach more than one server: a list under `write`, or several hosts
+- a `::read` connection is configured differently from the write server
+- the load would go to another database or schema than the one that is wiped
+- a relative SQLite path is used and the command runs outside the application's directory. Configure an absolute path, or run the command from there
+- the SQLite path is a `file:` URI
+- the SQLite database is in use by an open transaction, or by anyone while it is in WAL mode. It may wait a minute before it says so, so stop other processes that use the file first. A database in WAL mode is put back into WAL mode afterwards
+- `--drop-types` is given for another engine than PostgreSQL
+- `DB::prohibitDestructiveCommands()` is on
+- the load would be refused anyway: under the `NO_BACKSLASH_ESCAPES` SQL mode of MySQL and MariaDB, where defaults and comments would be damaged, or on PostgreSQL without a current schema
 
-- SQLite 3.37 or newer is required to dump.
-- `phema:setup:fresh` empties the database file. Stop other processes that use it first. A database in WAL mode is put back into WAL mode afterwards.
-- Configure an absolute database path, or run the command from the application's directory.
+`phema:setup` shares the rules about reaching one server: it refuses a list under `write`, several hosts, and a `::read` connection that is configured differently from the write server. Several `read` servers beside one `write` server are fine. On Laravel 12, `phema:setup` then needs the database to exist on the read server too. Where it does not yet, create it on the write server and run `phema:setup --database=name::write`.
 
-## Limits of the automatic update
-
-The file is updated when a migration command ends. Only the default connection counts.
-
-If a migration, or the command that ran it, fails after changing the database, the old file stays and a warning says so.
-
-In these cases the file is left as it was **without a word**. Run `php artisan phema:dump` after them:
-
-- the process was killed, or something in it called `exit()`, before the command ended
-- the migrations were started from a web request, not from the console
-- the migrations ran inside a command that keeps running, such as `queue:work` or `schedule:work`: the file is updated only if that command ends normally, not if it is killed. An interactive `tinker` session never updates it
-- a `CommandFinished` listener of your application threw or returned `false`, which keeps the end of the command from Phema
-- `migrate:fresh` emptied the database and then failed before any migration ran, for example on a `database/schema/*.sql` file that does not load
-
-One case does the opposite and writes the file. If a command of your own runs `migrate:refresh` with `$this->call()`, catches a failure between the rollback and the new migration run, and still succeeds, the emptied database is dumped: the file then describes an empty database. Fix the migration and migrate again, or restore the file from git.
+`phema:load` refuses the `NO_BACKSLASH_ESCAPES` SQL mode too.
 
 ## Acknowledgements
 
