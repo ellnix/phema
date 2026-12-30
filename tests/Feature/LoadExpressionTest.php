@@ -256,6 +256,24 @@ foreach ($plan->run as $engine) {
         'a bare literal' => ["'x'", 'x'],
     ])->with(['native prepares' => false, 'emulated prepares' => true]);
 
+    it("loads enum values that hold a \";\" or a \"?\" on {$engine}", function (bool $emulated) use ($engine) {
+        $database = TestDatabase::fresh($engine, 'a', settings($emulated));
+
+        try {
+            $connection = DB::connection($database->connection);
+            $failure = expressionLoad($connection, function (Blueprint $table) {
+                $table->enum('c', ['a;b', 'c?d', "e''f"])->default("e'f");
+                $table->integer('k')->nullable();
+            });
+            $connection->table('t')->insert(['k' => 1]);
+
+            expect($failure)->toBeNull()
+                ->and($connection->table('t')->value('c'))->toBe("e'f");
+        } finally {
+            TestDatabase::dropAll([$database]);
+        }
+    })->with(['native prepares' => false, 'emulated prepares' => true]);
+
     it("accepts no other ON UPDATE than the current time on {$engine}", function () use ($engine) {
         $database = TestDatabase::fresh($engine, 'a');
 

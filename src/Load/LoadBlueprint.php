@@ -102,8 +102,9 @@ final class LoadBlueprint extends Blueprint
             ? 'It can be loaded on PHP 8.4 or later without emulated prepares.'
             : 'It can be loaded without emulated prepares.';
 
-        foreach ($this->copied() as [$where, $sql]) {
-            if (str_contains($sql, ';')) {
+        foreach ($this->copied() as [$where, $sql, $kind]) {
+            // An enum's values are known to stay between their quotes, where a ";" is only text.
+            if ($kind !== 'value' && str_contains($sql, ';')) {
                 throw new RuntimeException("{$where} has a \";\", which could run as a statement of its own. {$remedy}");
             }
         }
