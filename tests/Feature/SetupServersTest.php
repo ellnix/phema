@@ -115,6 +115,45 @@ foreach (Engines::only('pgsql')->run as $engine) {
     })->with(['plain name' => '', '::direct' => '::direct']);
 }
 
+foreach ($plan->run as $engine) {
+    // Whether Laravel keeps the migrations of "::read" there depends on its release.
+    test("{$engine}: the setup commands never set up two databases through ::read", function (string $command) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($command): void {
+            $write = $app->database('a');
+            $read = $app->database('b');
+            reconfigure($write, ['read' => place($read), 'write' => []]);
+
+            $exit = Artisan::call($command, ['--database' => $write->connection.'::read']);
+            $output = Artisan::output();
+            reconfigure($write, ['read' => null, 'write' => null]);
+
+            expect(SetupApp::schema($write)->hasTable('later'))->toBeFalse()
+                ->and(SetupApp::schema($write)->hasTable('load_parents'))->toBeFalse();
+
+            if ($exit === 0) {
+                expect(SetupApp::schema($read)->hasTable('load_parents'))->toBeTrue()
+                    ->and(SetupApp::schema($read)->hasTable('later'))->toBeTrue();
+            } else {
+                expect($output)->toContain('Nothing was')
+                    ->and(SetupApp::schema($read)->hasTable('load_parents'))->toBeFalse()
+                    ->and(SetupApp::schema($read)->hasTable('migrations'))->toBeFalse();
+            }
+        });
+    })->with(['phema:setup', 'phema:setup:fresh']);
+
+    test("{$engine}: the setup commands take ::read where it is configured like the write server", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            reconfigure($database, ['read' => place($database), 'write' => []]);
+            $name = $database->connection.'::read';
+
+            expect(Artisan::call('phema:setup', ['--database' => $name]))->toBe(0)
+                ->and(Artisan::call('phema:setup:fresh', ['--database' => $name]))->toBe(0)
+                ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+        });
+    });
+}
+
 foreach ($plan->skip as $engine => $reason) {
     test("{$engine}: setup and several servers")->skip($reason);
 }

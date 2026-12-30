@@ -382,7 +382,7 @@ foreach (Engines::only('pgsql')->run as $engine) {
             SetupApp::precious($real);
             config([
                 "database.connections.{$configured->connection}.read" => ['database' => $real->name],
-                "database.connections.{$configured->connection}.write" => [],
+                "database.connections.{$configured->connection}.write" => ['database' => $real->name],
             ]);
             DB::purge($configured->connection);
 
@@ -413,7 +413,7 @@ foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
             $output = Artisan::output();
 
             expect($exit)->toBe(1)
-                ->and($output)->toContain('but connected to')
+                ->and($output)->toContain('Nothing was dropped')
                 ->and(SetupApp::table($real, 'precious')->value('value'))->toBe('keep');
         });
     });

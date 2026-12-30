@@ -9,12 +9,15 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\ConfigurationUrlParser;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Phema\Dump\SchemaFile;
 use Phema\Load\DatabaseNotEmpty;
 use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
 use Phema\Read\ExtensionTables;
+use ReflectionMethod;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
@@ -41,22 +44,24 @@ final readonly class SchemaLoad
     }
 
     /**
+     * Why the setup commands cannot go through this connection, knowable before
+     * anything is done with it.
+     */
+    public function refusal(string $name): ?string
+    {
+        return $this->severalServers($name) ?? $this->migratesElsewhere($name);
+    }
+
+    /**
      * Why the setup commands cannot know which server they would work on. Laravel
      * picks from a list on every connect, so one step may reach another server
      * than the last. Several read servers under a plain name are fine: what the
      * commands do there goes to the write server.
      */
-    public function severalServers(string $name): ?string
+    private function severalServers(string $name): ?string
     {
-        [$base, $type] = explode('::', $name, 2) + [1 => null];
-        /** @var array<string, mixed>|null $settings */
-        $settings = config("database.connections.{$base}");
-
-        if ($settings === null) {
-            return null;
-        }
-
-        $config = (new ConfigurationUrlParser)->parseConfiguration($settings);
+        [$base, $type] = [Str::before($name, '::'), str_contains($name, '::') ? Str::after($name, '::') : null];
+        $config = $this->settings($base);
         // Without "read", Laravel ignores "write" as well. A plain PostgreSQL
         // name also reaches the "direct" endpoint, if there is one.
         $types = match (true) {
@@ -66,8 +71,7 @@ final readonly class SchemaLoad
         };
 
         foreach ($types as $key) {
-            $override = $key === null ? [] : (array) ($config[$key] ?? []);
-            $entries = isset($override[0]) ? array_values($override) : [$override];
+            $entries = $this->entries($config, $key);
             $hosts = (array) (((array) $entries[0])['host'] ?? $config['host'] ?? []);
 
             if (count($entries) > 1 || count(array_unique($hosts, SORT_REGULAR)) > 1) {
@@ -78,6 +82,92 @@ final readonly class SchemaLoad
         }
 
         return null;
+    }
+
+    /**
+     * Laravel releases differ in whether a migration run through "::read" stays
+     * there or writes through the plain name, which would set up two databases.
+     */
+    private function migratesElsewhere(string $name): ?string
+    {
+        [$base, $type] = [Str::before($name, '::'), str_contains($name, '::') ? Str::after($name, '::') : null];
+        $config = $this->settings($base);
+
+        if ($type !== 'read' || ! isset($config['read']) || $this->migrationsStayOn($this->connection($name))) {
+            return null;
+        }
+
+        $read = $this->server($config, $this->entries($config, 'read')[0]);
+
+        foreach ($this->entries($config, 'write') as $write) {
+            if ($this->server($config, $write) !== $read) {
+                return "This Laravel release runs the migrations of [{$name}] on [{$base}], which is configured differently. "
+                    ."Use [{$base}], without \"::read\".";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Asks the migrator itself what a migration would see as the default connection.
+     */
+    private function migrationsStayOn(Connection $connection): bool
+    {
+        $probe = new class
+        {
+            public ?string $connection = null;
+
+            public function up(): void
+            {
+                $this->connection = DB::getDefaultConnection();
+            }
+        };
+
+        (new ReflectionMethod($this->migrator, 'runMethod'))->invoke($this->migrator, $connection, $probe, 'up');
+
+        return $probe->connection === $connection->getNameWithReadWriteType();
+    }
+
+    /**
+     * @return array<string, mixed> Empty for an unknown connection, which fails when used.
+     */
+    private function settings(string $base): array
+    {
+        /** @var array<string, mixed>|null $settings */
+        $settings = config("database.connections.{$base}");
+
+        return $settings === null ? [] : (new ConfigurationUrlParser)->parseConfiguration($settings);
+    }
+
+    /**
+     * The overrides under "read", "write" or "direct", one for each server listed.
+     *
+     * @param  array<string, mixed>  $config
+     * @return non-empty-list<array<array-key, mixed>>
+     */
+    private function entries(array $config, ?string $key): array
+    {
+        $override = $key === null ? [] : (array) ($config[$key] ?? []);
+
+        return isset($override[0]) ? array_map(static fn (mixed $entry): array => (array) $entry, array_values($override)) : [$override];
+    }
+
+    /**
+     * The settings that decide which database is reached.
+     *
+     * @param  array<string, mixed>  $config
+     * @param  array<array-key, mixed>  $override
+     * @return list<string>
+     */
+    private function server(array $config, array $override): array
+    {
+        $merged = array_replace($config, $override);
+
+        return array_map(
+            static fn (string $key): string => (string) json_encode((array) ($merged[$key] ?? [])),
+            ['host', 'port', 'unix_socket', 'database', 'username', 'search_path', 'schema'],
+        );
     }
 
     public function connection(string $name): Connection

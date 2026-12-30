@@ -65,10 +65,10 @@ final class SetupFreshCommand extends Command
         }
 
         $name = $load->connectionName($this->option('database'));
-        $ambiguous = $load->severalServers($name);
+        $refusal = $load->refusal($name);
 
-        if ($ambiguous !== null) {
-            return $this->refuse("{$ambiguous} Nothing was dropped.");
+        if ($refusal !== null) {
+            return $this->refuse("{$refusal} Nothing was dropped.");
         }
 
         $target = WipeTarget::of($databases, $name);
