@@ -24,7 +24,7 @@ The update happens when a migration command ends, so in these cases the file is 
 
 - the process was killed, or something in it called `exit()`, before the command ended
 - the migrations were started from a web request, not from the console
-- the migrations ran inside a command that keeps running, such as `queue:work` or `schedule:work`: the file is updated only if that command ends normally, not if it is killed. `tinker` never updates it
+- the migrations ran inside a command that keeps running, such as `queue:work` or `schedule:work`: the file is updated only if that command ends normally, not if it is killed. An interactive `tinker` session never updates it
 - a `CommandFinished` listener of your application threw or returned `false`, which keeps the end of the command from Phema
 - `migrate:fresh` emptied the database and then failed before any migration ran, for example on a `database/schema/*.sql` file that does not load
 
