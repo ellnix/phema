@@ -671,7 +671,8 @@ final class Translator
     private function unwritableTable(string $name, string $driver): bool
     {
         return str_contains($name, '.') || stripos($name, ' as ') !== false || str_contains($name, "'") || $name === '*'
-            || (in_array($driver, ['mysql', 'mariadb'], true) && str_contains($name, '\\'));
+            || (str_contains($name, '\\') && (in_array($driver, ['mysql', 'mariadb'], true)
+                || ($driver === 'pgsql' && strpbrk($name, '?:') !== false)));
     }
 
     /** For columns, indexes and keys: "->" reads as a JSON path and "*" as every column. */

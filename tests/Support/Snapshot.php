@@ -6,6 +6,7 @@ namespace Phema\Tests\Support;
 
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Process;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -32,6 +33,7 @@ final class Snapshot
             'mysql', 'mariadb' => $source
                 ? MySqlSnapshot::expected(MySqlSnapshot::of($connection), $database->engine === 'mariadb')
                 : MySqlSnapshot::of($connection),
+            'pgsql' => self::pgsql($connection, $source),
             default => throw new InvalidArgumentException("No snapshot for [{$database->engine}] yet."),
         };
 
@@ -40,6 +42,187 @@ final class Snapshot
         }
 
         return $snapshot;
+    }
+
+    /** A name as pg_dump writes it. */
+    private const string NAME = '(?:"(?:[^"]++|"")++"|[a-z_][a-z0-9_$]*+)';
+
+    /**
+     * pg_dump's statements, one entry for each object, in an order of their own.
+     *
+     * @return list<string>
+     */
+    private static function pgsql(Connection $connection, bool $source): array
+    {
+        $migrations = $connection->getTablePrefix().'migrations';
+        $dump = self::pgDump($connection, [
+            '--schema-only',
+            '--encoding=UTF8',
+            // 2.3: grants and owners, and tablespaces.
+            '--no-owner',
+            '--no-privileges',
+            '--no-tablespaces',
+            // The loader records migrations in a table of its own, which is not part of the structure.
+            "--exclude-table=*.{$migrations}",
+            "--exclude-table=*.{$migrations}_id_seq",
+        ]);
+
+        // What follows the last object, and the random key newer releases wrap a dump in.
+        $dump = (string) preg_replace('/^(?:--\n-- PostgreSQL database dump complete\n--|\\\\(?:un)?restrict .*|SET default_tablespace = .*)\n/m', '', $dump);
+        $chunks = preg_split('/^--\n-- (?:Data for )?Name: .*\n--\n/m', $dump) ?: [];
+        $method = 'heap';
+        $statements = [];
+
+        foreach ($chunks as $number => $chunk) {
+            // pg_dump sets the access method of the tables that follow, wherever it changes.
+            $next = preg_match_all('/^SET default_table_access_method = (\S+);$/m', $chunk, $matches) > 0 ? end($matches[1]) : $method;
+            $chunk = trim((string) preg_replace('/^SET default_table_access_method = .*$/m', '', $chunk));
+
+            // What precedes the first object sets up the session. 2.3: the list of installed extensions,
+            // which a loaded database cannot share with its source.
+            if ($number > 0 && $chunk !== '' && preg_match('/^(?:CREATE|COMMENT ON) EXTENSION /', $chunk) !== 1) {
+                $statements[] = str_starts_with($chunk, 'CREATE TABLE ') ? "{$chunk}\n-- access method {$method}" : $chunk;
+            }
+
+            $method = $next;
+        }
+
+        if ($source) {
+            $statements = self::pgsqlExpected($statements);
+        }
+
+        sort($statements, SORT_STRING);
+
+        return $statements;
+    }
+
+    /**
+     * The server's own pg_dump, in the container that publishes the port.
+     *
+     * @param  list<string>  $options
+     */
+    private static function pgDump(Connection $connection, array $options): string
+    {
+        $port = $connection->getConfig('port');
+
+        if (! is_int($port)) {
+            throw new RuntimeException('The PostgreSQL connection has no port.');
+        }
+
+        $found = Process::timeout(60)->run(['docker', 'ps', '-q', '--filter', "publish={$port}"])->throw()->output();
+        $containers = preg_split('/\s+/', $found, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+        if (count($containers) !== 1) {
+            throw new RuntimeException("Expected one container publishing port {$port}.");
+        }
+
+        return Process::timeout(120)
+            ->run(['docker', 'exec', $containers[0], 'pg_dump', '-U', 'phema', ...$options, $connection->getDatabaseName()])
+            ->throw()
+            ->output();
+    }
+
+    /**
+     * What a load of the source must look like: the differences of section 2.3.
+     *
+     * @param  list<string>  $statements
+     * @return list<string>
+     */
+    private static function pgsqlExpected(array $statements): array
+    {
+        $name = self::NAME;
+        $unquoted = fn (string $written): string => str_starts_with($written, '"') ? str_replace('""', '"', substr($written, 1, -1)) : $written;
+        $quoted = fn (string $plain): string => preg_match('/^[a-z_][a-z0-9_$]*$/', $plain) === 1 ? $plain : '"'.str_replace('"', '""', $plain).'"';
+        $sequences = [];
+        $unlimited = [];
+        $expected = [];
+
+        foreach ($statements as $statement) {
+            // 2.3: comments on indexes and constraints.
+            if (preg_match('/^COMMENT ON (?:INDEX|CONSTRAINT) /', $statement) === 1) {
+                continue;
+            }
+
+            // 2.3: owned sequence names, identity sequences included.
+            if (preg_match("/^ALTER SEQUENCE ({$name})\\.({$name}) OWNED BY {$name}\\.({$name})\\.({$name});$/", $statement, $match) === 1) {
+                $sequences["{$match[1]}.{$match[2]}"] = "{$match[1]}.".$quoted($unquoted($match[3]).'_'.$unquoted($match[4]).'_seq');
+            }
+
+            if (preg_match("/^ALTER TABLE ({$name})\\.({$name}) ALTER COLUMN ({$name}) ADD GENERATED [^(]*+\\(\\n    SEQUENCE NAME ({$name}\\.{$name})\\n/", $statement, $match) === 1) {
+                $sequences[$match[4]] = "{$match[1]}.".$quoted($unquoted($match[2]).'_'.$unquoted($match[3]).'_seq');
+            }
+
+            if (preg_match("/^CREATE TABLE ({$name}\\.({$name})) \\(\\n/", $statement, $match) === 1) {
+                [, $qualified, $table] = $match;
+                $lines = explode("\n", $statement);
+                $constraints = [];
+
+                foreach ($lines as $number => $line) {
+                    // 2.3: a time type without precision is written with 6, its default.
+                    $line = (string) preg_replace("/^(    {$name} (?:timestamp|time)) (with(?:out)? time zone)/", '$1(6) $2', $line);
+
+                    // 2.3: varchar without a length becomes text, and so does the cast of its default.
+                    if (preg_match("/^    ({$name}) character varying(?!\\(|\\[)/", $line, $column) === 1) {
+                        $unlimited[$qualified][] = $column[1];
+                        $line = str_replace('::character varying', '::text', (string) preg_replace('/ character varying/', ' text', $line, 1));
+                    }
+
+                    // 2.3: check constraint names. A loaded one is what Laravel's inline check is called.
+                    $line = (string) preg_replace_callback(
+                        "/^(    CONSTRAINT ){$name}( CHECK \\(\\(\\(({$name})\\)::text )/",
+                        fn (array $check): string => $check[1].$quoted($unquoted($table).'_'.$unquoted($check[3]).'_check').$check[2],
+                        $line,
+                    );
+
+                    // 2.3: the names of the NOT NULL constraints of PostgreSQL 18.
+                    $lines[$number] = (string) preg_replace("/ CONSTRAINT {$name} NOT NULL/", ' NOT NULL', $line);
+
+                    if (str_starts_with($lines[$number], '    CONSTRAINT ')) {
+                        $constraints[$number] = rtrim($lines[$number], ',');
+                    }
+                }
+
+                // pg_dump lists the constraints by name, which the renaming may have changed.
+                if ($constraints !== []) {
+                    $sorted = array_values($constraints);
+                    sort($sorted, SORT_STRING);
+                    array_splice($lines, array_key_first($constraints), count($sorted), explode("\n", implode(",\n", $sorted)));
+                }
+
+                $statement = implode("\n", $lines);
+            }
+
+            // 2.3: primary key names.
+            $statement = (string) preg_replace_callback(
+                "/^(ALTER TABLE (?:ONLY )?{$name}\\.({$name})\\n    ADD CONSTRAINT ){$name}( PRIMARY KEY )/",
+                fn (array $key): string => $key[1].$quoted($unquoted($key[2]).'_pkey').$key[3],
+                $statement,
+            );
+
+            // 2.3: a plain unique index becomes a unique constraint.
+            $statement = (string) preg_replace(
+                "/^CREATE UNIQUE INDEX ({$name}) ON ({$name}\\.{$name}) USING btree \\((.*)\\)( NULLS NOT DISTINCT)?;$/",
+                "ALTER TABLE ONLY $2\n    ADD CONSTRAINT $1 UNIQUE$4 ($3);",
+                $statement,
+            );
+
+            $expected[] = $statement;
+        }
+
+        return array_map(function (string $statement) use ($sequences, $unlimited, $name): string {
+            foreach ($sequences as $old => $new) {
+                $statement = (string) preg_replace('/(?<![\w$"])'.preg_quote($old, '/').'(?![\w$"])/', $new, $statement);
+            }
+
+            // 2.3: an index on a column that became text has no cast to text to show.
+            if (preg_match("/^CREATE INDEX {$name} ON ({$name}\\.{$name}) /", $statement, $match) === 1) {
+                foreach ($unlimited[$match[1]] ?? [] as $column) {
+                    $statement = str_replace("({$column})::text", $column, $statement);
+                }
+            }
+
+            return $statement;
+        }, $expected);
     }
 
     /**

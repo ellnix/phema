@@ -16,11 +16,21 @@ final class SessionSettings
 {
     private const array MYSQL_VARIABLES = ['character_set_client', 'character_set_results', 'collation_connection'];
 
-    /**
-     * Laravel only doubles the quotes in a string, so a backslash has to be an ordinary character, and
-     * the file is UTF-8, as is what decides where a string in it ends.
-     */
-    private const array POSTGRES_LOADING = ['standard_conforming_strings' => 'on', 'client_encoding' => 'UTF8'];
+    /** The file is UTF-8, and Laravel only doubles the quotes in its strings, so a backslash has to be ordinary. */
+    private const array POSTGRES_LOADING = [
+        'client_encoding' => 'UTF8',
+        'standard_conforming_strings' => 'on',
+    ];
+
+    /** Reading also writes names, values and expressions as pg_dump does. */
+    private const array POSTGRES_READING = self::POSTGRES_LOADING + [
+        'quote_all_identifiers' => 'off',
+        'datestyle' => 'ISO',
+        'intervalstyle' => 'postgres',
+        'timezone' => 'UTC',
+        'extra_float_digits' => '3',
+        'bytea_output' => 'hex',
+    ];
 
     /**
      * @template T
@@ -32,6 +42,7 @@ final class SessionSettings
     {
         return match ($connection->getDriverName()) {
             'mysql', 'mariadb' => self::utf8mb4($connection, $work),
+            'pgsql' => self::postgres($connection, self::POSTGRES_READING, $work),
             default => $work(),
         };
     }
