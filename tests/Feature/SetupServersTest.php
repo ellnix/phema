@@ -154,6 +154,48 @@ foreach ($plan->run as $engine) {
     });
 }
 
+foreach ($plan->run as $engine) {
+    test("{$engine}: a read server that lags behind does not stop the setup commands", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($engine): void {
+            $database = $app->database('a');
+            $lagging = $app->database('b');
+            reconfigure($database, ['read' => place($lagging), 'write' => place($database)]);
+
+            foreach (['phema:setup', 'phema:setup:fresh'] as $command) {
+                $exit = Artisan::call($command, ['--database' => $database->connection]);
+                $output = Artisan::output();
+
+                expect($exit)->toBe(0)->and($output)->toContain('2 migrations recorded');
+            }
+
+            reconfigure($database, ['read' => null, 'write' => null]);
+            expect(SetupApp::schema($database)->hasTable('later'))->toBeTrue()
+                ->and(SetupApp::schema($lagging)->getTables($engine === 'sqlite' ? 'main' : ($engine === 'pgsql' ? 'public' : $lagging->name)))->toBe([]);
+        });
+    });
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('the setup commands see several direct hosts when the driver comes from the url', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            $server = Engines::connectionConfig($database->engine, $database->name);
+            assert(is_string($server['username']) && is_string($server['password']) && is_int($server['port']));
+            // No driver among the settings: only the url names it.
+            reconfigure($database, [
+                'driver' => null,
+                'url' => "pgsql://{$server['username']}:{$server['password']}@127.0.0.1:{$server['port']}/{$database->name}",
+                'direct' => ['host' => ['127.0.0.1', 'localhost']],
+            ]);
+
+            $exit = Artisan::call('phema:setup', ['--database' => $database->connection]);
+            $output = Artisan::output();
+
+            expect($exit)->toBe(1)->and($output)->toContain('through "direct"');
+        });
+    });
+}
+
 foreach ($plan->skip as $engine => $reason) {
     test("{$engine}: setup and several servers")->skip($reason);
 }

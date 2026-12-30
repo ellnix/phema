@@ -190,6 +190,9 @@ final readonly class SchemaLoad
         string $override = '--force',
         bool $afterWipe = false,
     ): bool {
+        // A read server may lag behind, and Laravel 12 asks it whether a table exists.
+        $connection->useWriteConnectionWhenReading();
+
         try {
             $beforeTables = $this->guard($connection, $ignoreTables, $override, $components);
             $beforeRan = $this->ran($connection);
