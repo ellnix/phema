@@ -156,12 +156,8 @@ final class AutoDump
             if (! $succeeded) {
                 // With no migration finished, the failed one may well have left nothing behind.
                 $state = $this->changed ? 'was not updated' : 'may be out of date';
-                // A file dumped while a migration is half applied holds its changes but not its name,
-                // and does not load. Where every run ended, only the command failed: dumping is safe.
-                $advice = $this->unfinished === 0
-                    ? 'run phema:dump.'
-                    : 'once the migration is fixed and has run, the file is updated. To write it now, run phema:dump.';
-                $this->warn($output, "The schema file {$state} because a migration or its command failed; {$advice}");
+                // No advice to dump alone: a file dumped while a migration is half applied does not load.
+                $this->warn($output, "The schema file {$state} because a migration or its command failed. Fix that first, then migrate again or run phema:dump.");
             } elseif ($this->target() !== $this->target) {
                 $this->warn($output, "The schema file was not updated because the connection [{$this->connection}] points to another database now; run phema:dump.");
             } else {

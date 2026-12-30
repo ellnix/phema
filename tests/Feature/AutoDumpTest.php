@@ -657,7 +657,7 @@ it('keeps the old file when the migrator failed on another connection in the sam
         });
 
         // Every run is counted, wherever it was: in doubt there is no dump.
-        expect([$exit, $dumps])->toBe([0, 0])->and($output)->toContain('The schema file was not updated because a migration or its command failed; once the migration is fixed and has run, the file is updated. To write it now, run phema:dump.');
+        expect([$exit, $dumps])->toBe([0, 0])->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first, then migrate again or run phema:dump.');
     });
 });
 
@@ -833,7 +833,7 @@ it('keeps the old file after a failed run was caught, and says so', function (st
 
         // In doubt there is no dump: an old file with a warning is right.
         expect([$exit, $dumps])->toBe([0, 0])
-            ->and($output)->toContain('The schema file was not updated because a migration or its command failed; once the migration is fixed and has run, the file is updated. To write it now, run phema:dump.')
+            ->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first, then migrate again or run phema:dump.')
             ->and($run->file())->toBe($old);
     });
 })->with(['Artisan::call()', 'the migrator']);
@@ -892,10 +892,7 @@ it('says that the file is out of date when a command fails after changing the da
             // The failure itself is not the point.
         }
 
-        // After a seeder every migration finished, so dumping now is safe.
-        $advice = $how === 'its seeder' ? 'run phema:dump.' : 'once the migration is fixed and has run, the file is updated. To write it now, run phema:dump.';
-
-        expect($output->fetch())->toContain("The schema file was not updated because a migration or its command failed; {$advice}")
+        expect($output->fetch())->toContain('The schema file was not updated because a migration or its command failed. Fix that first, then migrate again or run phema:dump.')
             ->and($run->file())->toBe($old);
     });
 })->with(['a later migration', 'its seeder']);
@@ -1048,7 +1045,7 @@ it('does not dump the empty database after a command caught a migrate:refresh th
         });
 
         expect([$exit, $dumps])->toBe([0, 0])
-            ->and($output)->toContain('The schema file was not updated because a migration or its command failed; once the migration is fixed and has run, the file is updated. To write it now, run phema:dump.')
+            ->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first, then migrate again or run phema:dump.')
             ->and($run->file())->toBe($old);
     });
 });
@@ -1087,7 +1084,7 @@ it('keeps counting a run whose connection changed its database while it ran', fu
             $migrator->run([$run->directory.'/migrations']);
         });
 
-        expect($dumps)->toBe(0)->and($output)->toContain('The schema file was not updated because a migration or its command failed; once the migration is fixed and has run, the file is updated. To write it now, run phema:dump.');
+        expect($dumps)->toBe(0)->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first, then migrate again or run phema:dump.');
     });
 });
 
@@ -1113,7 +1110,7 @@ it('does not dump the empty database after a command of the application failed h
         });
 
         expect([$exit, $dumps])->toBe([0, 0])
-            ->and($output)->toContain('The schema file was not updated because a migration or its command failed; once the migration is fixed and has run, the file is updated. To write it now, run phema:dump.')
+            ->and($output)->toContain('The schema file was not updated because a migration or its command failed. Fix that first, then migrate again or run phema:dump.')
             ->and($run->file())->toBe($old);
     });
 });
@@ -1249,7 +1246,7 @@ foreach ($plan->run as $engine) {
                 expect(fn () => Artisan::call('migrate', migratingFrom($run, $database->connection), $output))
                     ->toThrow(QueryException::class);
 
-                expect($output->fetch())->toContain('The schema file may be out of date because a migration or its command failed; once the migration is fixed and has run, the file is updated. To write it now, run phema:dump.')
+                expect($output->fetch())->toContain('The schema file may be out of date because a migration or its command failed. Fix that first, then migrate again or run phema:dump.')
                     ->and($run->file())->toBeNull()
                     // PostgreSQL rolls the migration back, and Phema cannot tell; the others leave the table.
                     ->and(Schema::connection($database->connection)->hasTable('half'))->toBe($engine !== 'pgsql');
