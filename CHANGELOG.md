@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On MariaDB, a schema file now loads where a foreign key with `on update cascade`, from a column that is not null to one that is nullable, needs `on delete no action`. `phema:dump` writes that action for such keys; other schema files do not change.
+
 ## [0.2.0] - 2026-12-31
 
 ### Changed

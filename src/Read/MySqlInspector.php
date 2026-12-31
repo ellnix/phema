@@ -114,20 +114,67 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * @return array<string, array<string, array{onUpdate: 'cascade'|'restrict'|'set null'|'set default'|null, onDelete: 'cascade'|'restrict'|'set null'|'set default'|null}>>
+     * @return array<string, array<string, array{onUpdate: 'cascade'|'restrict'|'set null'|'set default'|null, onDelete: 'cascade'|'restrict'|'set null'|'set default'|'no action'|null}>>
      */
     private function readForeignKeyFacts(MySqlConnection $connection): array
     {
         $facts = [];
+        $maria = $connection->isMaria();
+        $keys = $this->foreignKeys($connection, $this->baseTables($connection));
 
-        foreach ($this->foreignKeys($connection, $this->baseTables($connection)) as $row) {
-            $facts[$this->text($row, 'table_name')][$this->text($row, 'name')] = [
-                'onUpdate' => $this->action($this->text($row, 'update_rule'), $connection->isMaria()),
-                'onDelete' => $this->action($this->text($row, 'delete_rule'), $connection->isMaria()),
+        $needing = $maria ? $this->keysThatNeedNoAction($connection, $keys) : [];
+
+        foreach ($keys as $row) {
+            ['table_name' => $table, 'name' => $name] = ['table_name' => $this->text($row, 'table_name'), 'name' => $this->text($row, 'name')];
+            $facts[$table][$name] = [
+                'onUpdate' => $this->action($this->text($row, 'update_rule'), $maria),
+                'onDelete' => isset($needing[$table][$name]) ? 'no action' : $this->action($this->text($row, 'delete_rule'), $maria),
             ];
         }
 
         return $facts;
+    }
+
+    /**
+     * In strict mode MariaDB adds a key that cascades updates from a column that
+     * may not be null into one that may only with "on delete no action" (or
+     * cascade). That and "restrict" act alike, and it may report either word for
+     * the other, so the columns decide.
+     *
+     * @param  list<Row>  $keys
+     * @return array<string, array<string, true>> By table, without prefix, then constraint name.
+     */
+    private function keysThatNeedNoAction(MySqlConnection $connection, array $keys): array
+    {
+        $keys = array_filter($keys, fn (array $row): bool => $this->text($row, 'update_rule') === 'CASCADE'
+            && in_array($this->text($row, 'delete_rule'), ['RESTRICT', 'NO ACTION'], true));
+
+        if ($keys === []) {
+            return [];
+        }
+
+        $nullable = [];
+
+        foreach ($this->select($connection,
+            'select table_name as table_name, column_name as name from information_schema.columns '
+            .'where table_schema = ? and is_nullable = ?', ['YES']) as $row) {
+            $nullable[$this->text($row, 'table_name')][mb_strtolower($this->text($row, 'name'))] = true;
+        }
+
+        $prefix = $connection->getTablePrefix();
+        $needing = [];
+
+        foreach ($this->select($connection,
+            'select table_name as table_name, constraint_name as name, column_name as column_name, '
+            .'referenced_table_name as referenced_table_name, referenced_column_name as referenced_column_name '
+            .'from information_schema.key_column_usage where table_schema = ? and referenced_table_name is not null') as $row) {
+            if (! isset($nullable[$this->text($row, 'table_name')][mb_strtolower($this->text($row, 'column_name'))])
+                && isset($nullable[$this->text($row, 'referenced_table_name')][mb_strtolower($this->text($row, 'referenced_column_name'))])) {
+                $needing[substr($this->text($row, 'table_name'), strlen($prefix))][$this->text($row, 'name')] = true;
+            }
+        }
+
+        return $needing;
     }
 
     /**

@@ -19,7 +19,8 @@ namespace Phema\Model;
  *
  * An action is null when it is what the engine does when none is written. A
  * MariaDB server does not tell "restrict" and "no action" apart reliably, so
- * both are null there.
+ * both are null there, except "no action" on delete where the server could not
+ * add the key without it.
  */
 final readonly class ForeignKey
 {
