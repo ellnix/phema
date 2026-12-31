@@ -64,6 +64,22 @@ final class LoadFailed extends RuntimeException
     }
 
     /**
+     * @param  list<string>  $indexes
+     */
+    public static function forHashIndexes(string $table, array $indexes, Throwable $previous): self
+    {
+        $names = implode(', ', $indexes);
+
+        return new self(
+            "Phema could not make the unique indexes [{$names}] of table [{$table}] \"using hash\": {$previous->getMessage()} "
+            .'MariaDB refuses this where a foreign key has no other index to use. '
+            .'The tables were created and stay, and no migrations were recorded.',
+            'phema:setup:fresh drops every table; use it to start over only if that is acceptable.',
+            $previous,
+        );
+    }
+
+    /**
      * @param  list<string>  $failures  One for each key, naming its table and it.
      */
     public static function forForeignKeys(array $failures): self

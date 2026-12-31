@@ -8,12 +8,15 @@ use Closure;
 use Illuminate\Database\Connection;
 
 /**
- * What one load still has to add and verify once its tables are made.
+ * What one load still has to add, verify and put back once its tables are made.
  */
 final class PendingKeys
 {
     /** @var list<PendingKey> In the order of the file, which is the order they are added in. */
     public array $keys = [];
+
+    /** @var list<LoadBlueprint> For each MariaDB table with unique "using hash" indexes, what puts them back. */
+    public array $hashes = [];
 
     /** @var array<string, array{Closure(string): string, array<string, true>}> Folding and the awaited tables, by connection. */
     private array $awaited = [];
