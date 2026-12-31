@@ -207,11 +207,9 @@ foreach (MySql::variants() as $variant) {
                 $keys[$name] = [$fact['onDelete'] ?? null, $fact['onUpdate'] ?? null];
             }
 
-            // MariaDB does not tell "restrict" from no action.
-            $restrict = $a->isMaria() ? null : 'restrict';
             expect($keys)->toEqual([
                 'fk_none' => [null, null],
-                'fk_restrict' => [$restrict, $restrict],
+                'fk_restrict' => [null, null],
                 'fk_cascade' => ['cascade', 'cascade'],
                 'fk_pair' => ['set null', 'set null'],
             ]);

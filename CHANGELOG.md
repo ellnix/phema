@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- MySQL and MariaDB write the same foreign key actions: `restrict` is left out on MySQL too, and MySQL writes `on delete no action` for the keys that need it on MariaDB. Schema files dumped from MySQL with such keys change once, and no longer carry `restrict` to PostgreSQL or SQLite.
+
 ### Fixed
 
 - On MySQL and MariaDB servers that ignore case in table names (`lower_case_table_names`), capitals in the connection prefix, the migrations table and the `ignore` setting now match. Before, a prefix with capitals gave a schema file without any table, the migrations table could be written into the file as a table, and `ignore` entries were not applied.
