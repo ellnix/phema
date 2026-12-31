@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `phema:dump` is faster on PostgreSQL, MySQL and MariaDB, and so is the automatic update after a migration. Columns and foreign keys are read for all tables at once, so only MySQL and MariaDB still send a query for each table. The schema file is the same as before.
+
 ## [0.2.0] - 2026-12-31
 
 ### Changed
