@@ -327,6 +327,22 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
+    test("{$variant}: a dump declares the index the server made for a key, so the key loads inline", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            $a->statement('create table parents (id bigint unsigned auto_increment primary key)');
+            $a->statement('create table children (id bigint unsigned auto_increment primary key, parent_id bigint unsigned, constraint child_parent foreign key (parent_id) references parents (id))');
+
+            $b->flushQueryLog();
+            $b->enableQueryLog();
+            [$first, $second] = MySql::roundTrip($a, $b);
+            $create = inlineSent(array_map(strval(...), array_column($b->getQueryLog(), 'query')), 'create table `children`');
+
+            expect($first)->toContain("index(['parent_id'], 'child_parent')")
+                ->and($second)->toBe($first)
+                ->and(str_contains($create, 'constraint `child_parent` foreign key'))->toBeTrue();
+        });
+    });
+
     test("{$variant}: an index written in an unknown way stops the load", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             $a->setSchemaGrammar(new class($a) extends MySqlGrammar
