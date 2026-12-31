@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On MariaDB, unique indexes `using hash` no longer load as btree indexes. A file that asks for a hash index where a foreign key has no other index to use now fails to load; before, such a file could load with that index as btree.
 - On MariaDB, a schema file now loads where a foreign key with `on update cascade`, from a column that is not null to one that is nullable, needs `on delete no action`. `phema:dump` writes that action for such keys; other schema files do not change.
+- On MySQL and MariaDB a foreign key with long column names could lose columns from the schema file without a message, or stop the dump, depending on `group_concat_max_len`.
+- On MariaDB 12, which lets two tables share a foreign key name, releases of Laravel such as 12.20 made such keys come out twice or stop the dump.
+- On every engine, a foreign key on columns with a comma in their name was read as a key on other columns. With those columns ignored, the dump could write that key.
 
 ## [0.2.0] - 2026-12-31
 

@@ -4,19 +4,25 @@ declare(strict_types=1);
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\Events\StatementPrepared;
+use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\Schema\Grammars\MariaDbGrammar;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Phema\Read\TableListing;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\RoundTrip;
 use Phema\Tests\Support\TestDatabase;
 
 /*
  * The listing copies queries of Laravel's, so it has to report what Laravel
- * does. A Laravel release that reads differently fails here.
+ * does. A Laravel release that reads differently fails here. It differs only
+ * where Laravel reads a foreign key wrongly: it splits a column name at a
+ * comma, loses what the server cuts off at group_concat_max_len, and in
+ * releases that do not compare the table mixes up keys that share a name.
  */
-$plan = Engines::only('pgsql', 'mysql', 'mariadb');
+$plan = Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb');
 
 if ($plan->run === []) {
     foreach ($plan->skip as $reason) {
@@ -53,8 +59,14 @@ function expectListedAsLaravelDoes(Connection $connection): int
     $schema = $connection->getSchemaBuilder();
     $prefix = $connection->getTablePrefix();
     $listing = new TableListing($connection);
-    $byName = fn (array $keys): array => collect($keys)->sortBy('name')->values()->all();
     $compared = 0;
+    // Only MariaDB 12 allows this.
+    $shared = $schema->getConnection() instanceof MySqlConnection
+        && ! str_contains($connection->getSchemaGrammar()->compileForeignKeys(null, 'phema'), 'rc.table_name')
+        ? array_column($connection->select('select constraint_name as name from information_schema.referential_constraints '
+            .'where constraint_schema = database() group by constraint_name having count(*) > 1'), 'name')
+        : [];
+    $byName = fn (array $keys): array => collect($keys)->whereNotIn('name', $shared)->sortBy('name')->values()->all();
 
     foreach ($schema->getTables($schema->getCurrentSchemaName()) as $table) {
         $name = substr($table['name'], strlen($prefix));
@@ -150,22 +162,92 @@ foreach (array_intersect($plan->run, ['mysql', 'mariadb']) as $engine) {
         });
     });
 
-    it("cuts long {$engine} key lists where Laravel does", function () use ($engine) {
-        $columns = array_map(fn (int $i): string => str_pad("part_{$i}_", 60, 'x'), range(1, 16));
-        $list = implode(', ', $columns);
-        $ddl = 'create table parent ('.implode(' int, ', $columns)." int, primary key ({$list}));";
+    // 16 names of 60 two-byte letters are far beyond the default of 1024.
+    it("reads every column of a long {$engine} key, whatever group_concat_max_len", function (int $length) use ($engine) {
+        $columns = array_map(fn (int $i): string => "c{$i}_".str_repeat('ü', 58), range(1, 16));
+        $list = '`'.implode('`, `', $columns).'`';
+        $declared = '`'.implode('` int, `', $columns).'` int';
+        $ddl = "create table parent ({$declared}, primary key ({$list}));"
+            ."create table child ({$declared}, constraint child_parent foreign key ({$list}) references parent ({$list}));";
 
-        foreach (['first', 'second', 'third'] as $child) {
-            $ddl .= "create table {$child} (".implode(' int, ', $columns)." int, constraint {$child}_parent foreign key ({$list}) references parent ({$list}));";
-        }
+        withListed($engine, $ddl, function (Connection $connection) use ($columns, $length): void {
+            $connection->statement("set session group_concat_max_len = {$length}");
+            $key = (new TableListing($connection))->foreignKeys('child')[0];
 
-        withListed($engine, $ddl, function (Connection $connection): void {
-            foreach ([1048576, 100] as $length) {
-                $connection->statement("set session group_concat_max_len = {$length}");
+            expect($key['columns'])->toBe($columns)
+                ->and($key['foreign_columns'])->toBe($columns);
+        });
+    })->with(['the default' => 1024, 'almost nothing' => 5]);
+}
 
-                expect(expectListedAsLaravelDoes($connection))->toBe(4)
-                    ->and(strlen(implode(',', (new TableListing($connection))->foreignKeys('third')[0]['columns'])))->toBeLessThanOrEqual($length);
+if (in_array('sqlite', $plan->run, true)) {
+    it('lists SQLite keys without a name or columns as Laravel does', function (int $mode) {
+        $ddl = <<<'SQL'
+            create table p_parent (a integer, b integer, primary key (a, b));
+            create table p_child (x integer, y integer, z integer references p_parent on delete cascade,
+                foreign key (x, y) references p_parent (a, b) on update set null,
+                foreign key (x, y) references p_parent, foreign key (y) references nowhere (id));
+            SQL;
+
+        withListed('sqlite', $ddl, function (Connection $connection) use ($mode): void {
+            Event::listen(StatementPrepared::class, fn (StatementPrepared $event) => $event->statement->setFetchMode($mode));
+
+            expect(expectListedAsLaravelDoes($connection))->toBe(2);
+        }, ['prefix' => 'p_']);
+    })->with(['objects' => PDO::FETCH_OBJ, 'arrays' => PDO::FETCH_ASSOC]);
+}
+
+foreach ($plan->run as $engine) {
+    it("reads {$engine} key columns whose names hold commas", function () use ($engine) {
+        $ddl = <<<'SQL'
+            create table parent ("x,y" int, z int, primary key ("x,y", z));
+            create table child ("a,b" int, d int, constraint child_parent foreign key ("a,b", d) references parent ("x,y", z));
+            SQL;
+
+        withListed($engine, in_array($engine, ['mysql', 'mariadb'], true) ? str_replace('"', '`', $ddl) : $ddl, function (Connection $connection): void {
+            $key = (new TableListing($connection))->foreignKeys('child')[0];
+
+            expect($key['columns'])->toBe(['a,b', 'd'])
+                ->and($key['foreign_columns'])->toBe(['x,y', 'z']);
+        });
+    });
+}
+
+foreach (array_intersect($plan->run, ['mariadb']) as $engine) {
+    // Servers before 12.1 refuse the second key, which the test then only confirms.
+    it('keeps MariaDB keys of one name apart, whatever the installed Laravel does', function () use ($engine) {
+        $ddl = <<<'SQL'
+            create table parent (id int primary key);
+            create table a (x int, constraint same foreign key (x) references parent (id));
+            create table b (y int, constraint same foreign key (y) references parent (id) on delete cascade);
+            SQL;
+
+        withListed($engine, 'select 1', function (Connection $connection) use ($engine, $ddl): void {
+            if (version_compare($connection->getServerVersion(), '12.1', '<')) {
+                expect(fn () => Ddl::run($connection, $ddl))->toThrow(PDOException::class);
+
+                return;
             }
+
+            Ddl::run($connection, $ddl);
+            // As the releases compile it that do not compare the table.
+            $connection->setSchemaGrammar(new class($connection) extends MariaDbGrammar
+            {
+                public function compileForeignKeys($schema, $table)
+                {
+                    return 'select 1';
+                }
+            });
+            $listing = new TableListing($connection);
+
+            expect(array_column($listing->foreignKeys('a'), 'columns'))->toBe([['x']])
+                ->and(array_column($listing->foreignKeys('b'), 'columns'))->toBe([['y']]);
+
+            // It takes databases of the same names, so it comes last.
+            $files = RoundTrip::of($engine, $ddl)['files'];
+
+            expect($files[1])->toBe($files[0])
+                ->and(substr_count($files[0], "], 'same')->references("))->toBe(2);
         });
     });
 }
@@ -252,7 +334,8 @@ function dumpQueries(string $engine, int $tables): array
     return [$sent, $definitions];
 }
 
-foreach ($plan->run as $engine) {
+// SQLite, which has no network to cross, is asked table by table.
+foreach (array_diff($plan->run, ['sqlite']) as $engine) {
     it("sends as many {$engine} queries for many tables as for one, and none twice", function () use ($engine) {
         [$many, $definitions] = dumpQueries($engine, 12);
         // Each method of the inspector sets and restores the session, which costs the same whatever the size.
