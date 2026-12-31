@@ -62,8 +62,9 @@ final readonly class Dumper
             throw new UnexpectedValueException('The [phema.ignore] configuration value must be a list of strings.');
         }
 
-        // Every name in a key is one such a server compares without case: tables
-        // by its setting, columns, indexes and foreign keys everywhere.
+        // Such a server compares the names in a key without case: tables by its
+        // setting, columns, indexes and foreign keys on every server. Only
+        // triggers may differ in case alone, and one pattern then matches both.
         $names = ServerNames::of($connection);
 
         return new Ignore($patterns, $patterns !== [] && $names->folds() ? $names->lower(...) : null);
