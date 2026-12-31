@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Console;
 
+use Closure;
 use Illuminate\Console\View\Components\Factory;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
@@ -11,6 +12,7 @@ use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\ConfigurationUrlParser;
 use Illuminate\Support\Str;
 use Phema\Dump\SchemaFile;
+use Phema\LaravelCleanup;
 use Phema\Load\DatabaseNotEmpty;
 use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
@@ -206,11 +208,17 @@ final readonly class SchemaLoad
      */
     private function ran(Connection $connection): array
     {
-        return $this->migrator->usingConnection($connection->getNameWithReadWriteType(), function (): array {
-            $repository = $this->migrator->getRepository();
+        $ran = [];
 
-            return $repository->repositoryExists() ? array_values($repository->getRan()) : [];
-        });
+        LaravelCleanup::around(
+            fn (Closure $callback): mixed => $this->migrator->usingConnection($connection->getNameWithReadWriteType(), $callback),
+            function () use (&$ran): void {
+                $repository = $this->migrator->getRepository();
+                $ran = $repository->repositoryExists() ? array_values($repository->getRan()) : [];
+            },
+        );
+
+        return $ran;
     }
 
     /**

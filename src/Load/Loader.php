@@ -9,6 +9,7 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\Schema\Blueprint;
+use Phema\LaravelCleanup;
 use Phema\PdoParser;
 use Phema\PhemaSchema;
 use Phema\SessionSettings;
@@ -68,7 +69,7 @@ final readonly class Loader
     {
         $this->withLoadBlueprint($connection, new PendingKeys(dryRun: true), function (Connection $connection) use ($schema): void {
             try {
-                $connection->pretend(function () use ($schema): void {
+                LaravelCleanup::around($connection->pretend(...), function () use ($schema): void {
                     $schema->definition();
                     LoadBlueprint::finishKeys();
                 });
@@ -94,9 +95,12 @@ final readonly class Loader
         $name = $connection->getNameWithReadWriteType();
 
         try {
-            $this->migrator->usingConnection($name, function () use ($name, $work): void {
-                $work($this->migrator->resolveConnection($name ?? ''));
-            });
+            LaravelCleanup::around(
+                fn (Closure $callback): mixed => $this->migrator->usingConnection($name, $callback),
+                function () use ($name, $work): void {
+                    $work($this->migrator->resolveConnection($name ?? ''));
+                },
+            );
         } finally {
             LoadBlueprint::restorePending($outerKeys);
 
