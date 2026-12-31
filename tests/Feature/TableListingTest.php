@@ -107,6 +107,18 @@ foreach (array_intersect($plan->run, ['mysql', 'mariadb']) as $engine) {
         }, ['prefix' => 'p_']);
     });
 
+    it("keeps {$engine} tables apart whose names differ only in case", function () use ($engine) {
+        $ddl = <<<'SQL'
+            create table parent (id int primary key);
+            create table Twin (a int, j json, b int, constraint upper_parent foreign key (a) references parent (id) on delete cascade);
+            create table twin (c longtext, d int, e json, constraint lower_parent foreign key (d) references parent (id));
+            SQL;
+
+        withListed($engine, $ddl, function (Connection $connection): void {
+            expect(expectListedAsLaravelDoes($connection))->toBe(3);
+        });
+    });
+
     it("cuts long {$engine} key lists where Laravel does", function () use ($engine) {
         $columns = array_map(fn (int $i): string => str_pad("part_{$i}_", 60, 'x'), range(1, 16));
         $list = implode(', ', $columns);
