@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - MySQL and MariaDB write the same foreign key actions: `restrict` is left out on MySQL too, and MySQL writes `on delete no action` for the keys that need it on MariaDB. Schema files dumped from MySQL with such keys change once, and no longer carry `restrict` to PostgreSQL or SQLite.
 
+### Fixed
+
+- On MySQL and MariaDB a foreign key could lose columns from the schema file without a message, or stop the dump, when its column names together were longer than `group_concat_max_len`.
+- On MariaDB 12, where two tables may have a foreign key of the same name, such keys came out twice or stopped the dump with Laravel 12 and early Laravel 13 releases.
+- On every engine, a foreign key on columns with a comma in their name was read as a key on other columns. With those columns ignored, the dump could write that key.
+
 ## [0.2.1] - 2026-12-31
 
 ### Changed
