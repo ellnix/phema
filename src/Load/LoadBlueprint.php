@@ -311,7 +311,13 @@ final class LoadBlueprint extends Blueprint
             }
 
             foreach ($waiting as $key) {
-                self::dropForeignKey($key);
+                // An engine without foreign keys kept none to drop.
+                $kept = array_column($this->connection->getSchemaBuilder()->getForeignKeys($key->table), 'name');
+
+                if (in_array($key->name(), $kept, true)) {
+                    self::dropForeignKey($key);
+                }
+
                 $key->inline = false;
             }
 

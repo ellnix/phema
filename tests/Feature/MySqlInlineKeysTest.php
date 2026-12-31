@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\Grammars\MySqlGrammar;
@@ -21,30 +20,34 @@ use Phema\Tests\Support\MySql;
  */
 
 /**
+ * @param  list<string>  $migrations
  * @return list<string> What a load sent.
  */
 function inlineLoad(MySqlConnection $connection, Closure $definition, array $migrations = []): array
 {
-    $sent = [];
-    $listening = true;
-    $connection->listen(function (QueryExecuted $query) use (&$sent, &$listening): void {
-        if ($listening) {
-            $sent[] = $query->sql;
-        }
-    });
+    $connection->flushQueryLog();
+    $connection->enableQueryLog();
 
     try {
         app(Loader::class)->load($connection, new FakeSchema($definition, $migrations));
     } finally {
-        $listening = false;
+        $connection->disableQueryLog();
     }
 
-    return $sent;
+    return array_map(strval(...), array_column($connection->getQueryLog(), 'query'));
+}
+
+/**
+ * @param  list<string>  $statements
+ */
+function inlineSent(array $statements, string $start): string
+{
+    return implode("\n", array_filter($statements, fn (string $sql): bool => str_starts_with($sql, $start)));
 }
 
 function inlineChecks(MySqlConnection $connection): int
 {
-    return (int) $connection->scalar('select @@session.foreign_key_checks', [], false);
+    return in_array($connection->scalar('select @@session.foreign_key_checks', [], false), [1, '1'], true) ? 1 : 0;
 }
 
 /**
@@ -52,12 +55,17 @@ function inlineChecks(MySqlConnection $connection): int
  */
 function inlineKeys(MySqlConnection $connection): array
 {
-    $rows = $connection->select(
+    $keys = [];
+
+    foreach ($connection->select(
         'select concat(table_name, ".", constraint_name, ">", referenced_table_name) as k '
         .'from information_schema.referential_constraints where constraint_schema = database() order by 1'
-    );
+    ) as $row) {
+        $key = is_object($row) ? (get_object_vars($row)['k'] ?? null) : null;
+        $keys[] = is_string($key) ? $key : '';
+    }
 
-    return array_column(array_map(fn (object $row): array => (array) $row, $rows), 'k');
+    return $keys;
 }
 
 function inlineParents(): void
@@ -111,7 +119,7 @@ foreach (MySql::variants() as $variant) {
                 inlineParents();
             });
 
-            expect(preg_grep('/^alter table/', $sent))->toBe([])
+            expect(inlineSent($sent, 'alter table'))->toBe('')
                 ->and(inlineKeys($prefixed))->toBe(['pre_children.child_older>pre_children', 'pre_children.child_parent>pre_parents']);
         });
     });
@@ -251,17 +259,44 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
-    test("{$variant}: a dangling key of a table that was there is not left broken", function (string $column) use ($variant) {
-        MySql::onDatabases($variant, function (MySqlConnection $a) use ($column) {
+    test("{$variant}: a dangling key of a table that was there is not left broken", function (string $column, bool $selfKey) use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) use ($column, $selfKey) {
             $a->statement('set session foreign_key_checks = 0');
             $a->statement("create table orphans (id int primary key, parent_id {$column}, constraint orphan_parent foreign key (parent_id) references parents (id))");
             $a->statement('set session foreign_key_checks = 1');
 
-            // The new table has no key of its own.
-            expect(fn () => inlineLoad($a, inlineParents(...)))->toThrow(LoadFailed::class);
+            // With a key of its own the new table is created with the checks off.
+            expect(fn () => inlineLoad($a, function () use ($selfKey): void {
+                Schema::create('parents', function (Blueprint $table) use ($selfKey): void {
+                    $table->id();
+                    $table->unsignedBigInteger('older_id')->nullable();
+                    $table->index('older_id', 'by_older');
+
+                    if ($selfKey) {
+                        $table->foreign('older_id', 'parent_older')->references('id')->on('parents');
+                    }
+                });
+            }))->toThrow(LoadFailed::class);
             expect(inlineChecks($a))->toBe(1);
         });
-    })->with(['int', 'varchar(20)']);
+    })->with(['int', 'varchar(20)'])->with(['no key of its own' => false, 'a key of its own' => true]);
+
+    test("{$variant}: a table that keeps no keys loads with them as before", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) {
+            inlineLoad($a, function (): void {
+                Schema::create('children', function (Blueprint $table): void {
+                    $table->engine('MyISAM');
+                    $table->id();
+                    $table->unsignedBigInteger('parent_id');
+                    $table->index('parent_id', 'by_parent');
+                    $table->foreign('parent_id', 'child_parent')->references('id')->on('parents');
+                });
+                inlineParents();
+            });
+
+            expect(inlineKeys($a))->toBe([]);
+        });
+    });
 
     test("{$variant}: a fitting dangling key of a table that was there loads", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
@@ -281,9 +316,11 @@ foreach (MySql::variants() as $variant) {
 
             $sent = inlineLoad($a, inlineChildren(...), ['2024_01_01_000000_keys']);
 
-            expect(implode("\n", preg_grep('/^create table `children`/', $sent) ?: []))
-                ->toContain('`by_parent`')->not->toContain('foreign key')
-                ->and($sent)->not->toContain('set session foreign_key_checks = 1')
+            $create = inlineSent($sent, 'create table `children`');
+
+            expect(str_contains($create, '`by_parent`'))->toBeTrue()
+                ->and(str_contains($create, 'foreign key'))->toBeFalse()
+                ->and(inlineSent($sent, 'set session foreign_key_checks'))->toBe('')
                 ->and(inlineChecks($a))->toBe(0)
                 ->and(inlineKeys($a))->toBe(['children.child_older>children', 'children.child_parent>parents'])
                 ->and($a->table('migrations')->count())->toBe(1);
@@ -294,9 +331,12 @@ foreach (MySql::variants() as $variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             $a->setSchemaGrammar(new class($a) extends MySqlGrammar
             {
+                /**
+                 * @param  Fluent<string, mixed>  $command
+                 */
                 public function compileIndex(Blueprint $blueprint, Fluent $command): string
                 {
-                    return "create index {$this->wrap($command->index)} on {$this->wrapTable($blueprint)} ({$this->columnize($command->columns)})";
+                    return "create index by_name on {$this->wrapTable($blueprint)} (name)";
                 }
             });
 
