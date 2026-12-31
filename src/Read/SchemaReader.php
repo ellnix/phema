@@ -13,6 +13,7 @@ use Phema\Model\Index;
 use Phema\Model\Problem;
 use Phema\Model\Table;
 use Phema\PdoParser;
+use Phema\ServerNames;
 use Phema\SessionSettings;
 use RuntimeException;
 use UnexpectedValueException;
@@ -40,6 +41,7 @@ final class SchemaReader
         $schema = $connection->getSchemaBuilder();
         [$current, $others] = $this->schemas($connection);
         $prefix = $connection->getTablePrefix();
+        $names = ServerNames::of($connection);
         $extensionTables = (new ExtensionTables)->in($connection);
 
         $listed = [];
@@ -51,15 +53,15 @@ final class SchemaReader
                 continue;
             }
 
-            if (! str_starts_with($table['name'], $prefix)) {
+            $name = $names->unprefixed($table['name'], $prefix);
+
+            if ($name === null) {
                 $unprefixed++;
 
                 continue;
             }
 
-            $name = substr($table['name'], strlen($prefix));
-
-            if ($name === $migrationsTable || "{$current}.{$name}" === $migrationsTable) {
+            if ($names->same($name, $migrationsTable) || $names->same("{$current}.{$name}", $migrationsTable)) {
                 $migrationsName = $name;
             } else {
                 $listed[$name] = $table;
@@ -350,12 +352,12 @@ final class SchemaReader
         foreach ($keys as $key) {
             $name = $key['name'];
             $references = $key['foreign_columns'];
-            $target = substr($key['foreign_table'], strlen($prefix));
+            $target = ServerNames::of($connection)->unprefixed($key['foreign_table'], $prefix);
             $reason = null;
 
             if ($key['foreign_schema'] !== $current) {
                 $reason = 'references a table in another schema';
-            } elseif (! str_starts_with($key['foreign_table'], $prefix)) {
+            } elseif ($target === null) {
                 $reason = 'references a table without the connection prefix';
             } elseif (in_array('', $references, true)) {
                 // SQLite's "references users", which means the primary key.
@@ -366,7 +368,7 @@ final class SchemaReader
                 }
             }
 
-            if ($reason !== null) {
+            if ($reason !== null || $target === null) {
                 // The qualified target keeps these apart from the keys that stay in the model.
                 // As declared: a key that names no columns has none here either.
                 $columns = implode(',', $key['foreign_columns']);

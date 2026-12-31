@@ -6,6 +6,7 @@ namespace Phema\Read;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Grammars\Grammar;
+use Phema\ServerNames;
 use UnexpectedValueException;
 
 /**
@@ -109,7 +110,7 @@ final class TableListing
             return $this->connection->getSchemaBuilder()->getColumns($table);
         }
 
-        return $this->connection->getPostProcessor()->processColumns($this->columns[$this->connection->getTablePrefix().$table] ?? []);
+        return $this->connection->getPostProcessor()->processColumns($this->rowsOf($this->columns, $table));
     }
 
     /**
@@ -128,7 +129,31 @@ final class TableListing
             return $this->connection->getSchemaBuilder()->getForeignKeys($table);
         }
 
-        return $this->connection->getPostProcessor()->processForeignKeys($this->foreignKeys[$this->connection->getTablePrefix().$table] ?? []);
+        return $this->connection->getPostProcessor()->processForeignKeys($this->rowsOf($this->foreignKeys, $table));
+    }
+
+    /**
+     * @param  array<array-key, list<array<string, mixed>>>  $tables  By name in the database.
+     * @param  string  $table  Without the connection prefix.
+     * @return list<array<string, mixed>>
+     */
+    private function rowsOf(array $tables, string $table): array
+    {
+        $name = $this->connection->getTablePrefix().$table;
+        $names = ServerNames::of($this->connection);
+
+        if (isset($tables[$name]) || ! $names->folds()) {
+            return $tables[$name] ?? [];
+        }
+
+        // The server need not spell the prefix as the config does.
+        foreach ($tables as $reported => $rows) {
+            if ($names->same((string) $reported, $name)) {
+                return $rows;
+            }
+        }
+
+        return [];
     }
 
     /**

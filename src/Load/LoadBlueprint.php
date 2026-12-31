@@ -17,6 +17,7 @@ use Illuminate\Support\Fluent;
 use LogicException;
 use PDO;
 use Phema\PdoParser;
+use Phema\ServerNames;
 use Phema\SqlText;
 use RuntimeException;
 use Throwable;
@@ -406,7 +407,7 @@ final class LoadBlueprint extends Blueprint
         try {
             $this->execute($sql);
         } catch (QueryException $exception) {
-            $fold = MySqlKeyCheck::folder($this->connection);
+            $fold = ServerNames::of($this->connection)->fold(...);
             $waiting = array_filter(self::pending()->keys, fn (PendingKey $key): bool => $key->inline
                 && $key->connection->getName() === $this->connection->getName()
                 && $fold($key->target()) === $fold($this->getTable()));

@@ -13,6 +13,7 @@ use PDO;
 use PDOException;
 use Phema\Model\Index;
 use Phema\Model\Problem;
+use Phema\ServerNames;
 use Phema\SessionSettings;
 use RuntimeException;
 use UnexpectedValueException;
@@ -602,11 +603,11 @@ final class MySqlInspector implements Inspector
                 $problems[] = new Problem('sequence', null, $fullName, 'standalone sequences are not supported');
             }
 
-            if ($type === 'SEQUENCE' || $type === 'VIEW' || ! str_starts_with($fullName, $prefix)) {
+            $table = ServerNames::of($connection)->unprefixed($fullName, $prefix);
+
+            if ($type === 'SEQUENCE' || $type === 'VIEW' || $table === null) {
                 continue;
             }
-
-            $table = substr($fullName, strlen($prefix));
 
             if ($type === 'SYSTEM VERSIONED') {
                 $problems[] = new Problem('option', $table, 'system_versioning', 'system versioning is not supported');
@@ -771,10 +772,10 @@ final class MySqlInspector implements Inspector
             .'event_object_table as table_name from information_schema.triggers where trigger_schema = ? order by trigger_name'));
 
         foreach ($triggers as $row) {
-            $table = $this->text($row, 'table_name');
+            $table = ServerNames::of($connection)->unprefixed($this->text($row, 'table_name'), $prefix);
 
-            if (str_starts_with($table, $prefix)) {
-                $problems[] = new Problem('trigger', substr($table, strlen($prefix)), $this->text($row, 'name'), 'triggers are not supported');
+            if ($table !== null) {
+                $problems[] = new Problem('trigger', $table, $this->text($row, 'name'), 'triggers are not supported');
             }
         }
 
@@ -887,10 +888,10 @@ final class MySqlInspector implements Inspector
         $tables = [];
 
         foreach ($this->tables($connection) as $row) {
-            $name = $this->text($row, 'name');
+            $name = ServerNames::of($connection)->unprefixed($this->text($row, 'name'), $prefix);
 
-            if (in_array($this->text($row, 'type'), ['BASE TABLE', 'SYSTEM VERSIONED'], true) && str_starts_with($name, $prefix)) {
-                $tables[substr($name, strlen($prefix))] = $row;
+            if (in_array($this->text($row, 'type'), ['BASE TABLE', 'SYSTEM VERSIONED'], true) && $name !== null) {
+                $tables[$name] = $row;
             }
         }
 
@@ -920,10 +921,9 @@ final class MySqlInspector implements Inspector
         $kept = [];
 
         foreach ($rows as $row) {
-            $name = $this->text($row, 'table_name');
-            $table = substr($name, strlen($prefix));
+            $table = ServerNames::of($connection)->unprefixed($this->text($row, 'table_name'), $prefix);
 
-            if (str_starts_with($name, $prefix) && isset($tables[$table])) {
+            if ($table !== null && isset($tables[$table])) {
                 $kept[] = [...$row, 'table_name' => $table];
             }
         }

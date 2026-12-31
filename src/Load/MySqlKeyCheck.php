@@ -8,6 +8,7 @@ use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
 use LogicException;
+use Phema\ServerNames;
 
 /**
  * A key written into a create statement while foreign_key_checks is off is
@@ -32,46 +33,12 @@ final readonly class MySqlKeyCheck
      */
     public static function targets(Connection $connection): array
     {
-        $fold = self::folder($connection);
+        $fold = ServerNames::of($connection)->fold(...);
 
         return array_map(
             fn (array $row): string => $fold((string) $row['t']),
             self::rows($connection, 'select referenced_table_name as t from information_schema.key_column_usage where referenced_table_schema = database()'),
         );
-    }
-
-    /**
-     * How a name the server gives compares with one from the file: once names
-     * are folded, they need not be spelt alike.
-     *
-     * @return Closure(string): string
-     */
-    public static function folder(Connection $connection): Closure
-    {
-        return in_array($connection->scalar('select @@lower_case_table_names', [], false), [0, '0'], true)
-            ? fn (string $name): string => $name
-            : self::lowerer($connection);
-    }
-
-    /**
-     * Lower case as the server has it, which PHP's is not for every letter.
-     * Column names are compared this way on every server, table names only where
-     * the server folds them.
-     *
-     * @return Closure(string): string
-     */
-    private static function lowerer(Connection $connection): Closure
-    {
-        $known = [];
-
-        return function (string $name) use ($connection, &$known): string {
-            // Both agree on ASCII, which needs no query.
-            if (preg_match('/[^\x00-\x7F]/', $name) !== 1) {
-                return strtolower($name);
-            }
-
-            return $known[$name] ??= (string) self::rows($connection, 'select lower(convert(? using utf8mb3) collate utf8mb3_general_ci) as l', [$name])[0]['l'];
-        };
     }
 
     public static function keeps(PendingKey $key): bool
@@ -115,7 +82,7 @@ final readonly class MySqlKeyCheck
     private function sorted(): array
     {
         $prefix = $this->connection->getTablePrefix();
-        $fold = self::folder($this->connection);
+        $fold = ServerNames::of($this->connection)->fold(...);
         $listed = [];
 
         $cascades = [];
@@ -168,7 +135,7 @@ final readonly class MySqlKeyCheck
      */
     private function unlikeTheirColumns(Closure $fold, array $cascades): array
     {
-        $lower = self::lowerer($this->connection);
+        $lower = ServerNames::of($this->connection)->lower(...);
         $at = fn (?string $table, ?string $column): string => $fold((string) $table).'.'.$lower((string) $column);
         $columns = [];
 

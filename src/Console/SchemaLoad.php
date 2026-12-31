@@ -16,6 +16,7 @@ use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
 use Phema\Read\ExtensionTables;
+use Phema\ServerNames;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
@@ -230,7 +231,7 @@ final readonly class SchemaLoad
         if ($prefix !== '') {
             $unprefixed = array_filter(
                 $tables,
-                static fn (array $table): bool => ! str_starts_with($table['name'], $prefix),
+                static fn (array $table): bool => ServerNames::of($connection)->unprefixed($table['name'], $prefix) === null,
             );
             $count = count($unprefixed);
 
@@ -255,10 +256,12 @@ final readonly class SchemaLoad
         $parts = explode('.', is_string($configured) ? $configured : 'migrations');
         $name = $connection->getTablePrefix().array_pop($parts);
         $schema = array_pop($parts);
+        $names = ServerNames::of($connection);
 
         return array_column(array_filter(
             $this->tables($connection),
-            static fn (array $table): bool => $table['name'] !== $name || ($schema !== null && $table['schema'] !== $schema),
+            static fn (array $table): bool => ! $names->same($table['name'], $name)
+                || ($schema !== null && ! $names->same((string) $table['schema'], $schema)),
         ), 'schema_qualified_name');
     }
 

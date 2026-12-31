@@ -8,6 +8,7 @@ use Illuminate\Contracts\Config\Repository as Config;
 use Illuminate\Database\Connection;
 use Phema\Engines;
 use Phema\Read\SchemaReader;
+use Phema\ServerNames;
 use Phema\Translate\Ignore;
 use Phema\Translate\Translation;
 use Phema\Translate\Translator;
@@ -33,7 +34,7 @@ final readonly class Dumper
     {
         $database = (new SchemaReader)->read($connection, $this->engines->inspector($connection), $this->migrationsTable());
         $translation = (new Translator)->translate(
-            $database, $this->engines->typeMap($connection), $this->ignore(), $connection->getDriverName(),
+            $database, $this->engines->typeMap($connection), $this->ignore($connection), $connection->getDriverName(),
         );
 
         if ($translation->problems !== []) {
@@ -53,7 +54,7 @@ final readonly class Dumper
         return is_string($table) ? $table : 'migrations';
     }
 
-    private function ignore(): Ignore
+    private function ignore(Connection $connection): Ignore
     {
         $patterns = $this->config->get('phema.ignore', []);
 
@@ -61,6 +62,10 @@ final readonly class Dumper
             throw new UnexpectedValueException('The [phema.ignore] configuration value must be a list of strings.');
         }
 
-        return new Ignore($patterns);
+        // Every name in a key is one such a server compares without case: tables
+        // by its setting, columns, indexes and foreign keys everywhere.
+        $names = ServerNames::of($connection);
+
+        return new Ignore($patterns, $patterns !== [] && $names->folds() ? $names->lower(...) : null);
     }
 }
