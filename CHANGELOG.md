@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - MySQL and MariaDB write the same foreign key actions: `restrict` is left out on MySQL too, and MySQL writes `on delete no action` for the keys that need it on MariaDB. Schema files dumped from MySQL with such keys change once, and no longer carry `restrict` to PostgreSQL or SQLite.
+- `phema:setup:fresh` now checks a schema file as `phema:dump` writes it before it drops anything, so what Phema would refuse, such as an SQL expression added to it, leaves the old tables in place. A file changed by hand beyond that form is loaded as before, with a warning.
 
 ### Fixed
 

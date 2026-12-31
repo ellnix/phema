@@ -25,6 +25,11 @@ final class PendingKeys
     /** @var ?WeakMap<Connection, ServerNames> */
     private ?WeakMap $names = null;
 
+    public function __construct(
+        /** Nothing is sent: tables are only compiled and checked. */
+        public readonly bool $dryRun = false,
+    ) {}
+
     public function names(Connection $connection): ServerNames
     {
         $this->names ??= new WeakMap;
