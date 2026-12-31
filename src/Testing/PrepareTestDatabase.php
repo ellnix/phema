@@ -8,12 +8,18 @@ use Closure;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\DatabaseRefreshed;
+use Illuminate\Database\Migrations\Migrator;
 use InvalidArgumentException;
+use Phema\Console\SchemaLoad;
+use Phema\Console\WipeTarget;
 use Phema\Dump\AutoDump;
 use Phema\Dump\SchemaFile;
+use Phema\Read\ExtensionTables;
 use RuntimeException;
 use Symfony\Component\Console\Output\BufferedOutput;
+use Throwable;
 
 /**
  * What RefreshDatabaseFromSchema does instead of migrate:fresh, kept out of the
@@ -50,20 +56,68 @@ final readonly class PrepareTestDatabase
             throw new RuntimeException("Phema schema file [{$file->path()}] is missing. Write it with phema:dump before running the tests.");
         }
 
-        $this->withoutDumps(function () use ($options): void {
-            $database = isset($options['--database']) ? ['--database' => $options['--database']] : [];
+        $connection = $options['--database'] ?? null;
+        $connection = is_string($connection) ? $connection : null;
+
+        $this->refuseForeignTables($connection, isset($options['--drop-views']));
+
+        $this->withoutDumps(function () use ($options, $connection): void {
+            $database = $connection === null ? [] : ['--database' => $connection];
 
             $this->run('phema:setup:fresh', $database + array_intersect_key($options, ['--drop-views' => true, '--drop-types' => true]));
 
             $seeds = isset($options['--seed']) || isset($options['--seeder']);
-            $connection = $database['--database'] ?? null;
 
-            $this->app->make('events')->dispatch(new DatabaseRefreshed(is_string($connection) ? $connection : null, $seeds));
+            $this->app->make('events')->dispatch(new DatabaseRefreshed($connection, $seeds));
 
             if ($seeds) {
                 $this->run('db:seed', $database + ['--class' => $options['--seeder'] ?? 'Database\\Seeders\\DatabaseSeeder']);
             }
         });
+    }
+
+    /**
+     * Without a migrations table, migrate:fresh keeps what is there, and this
+     * may well not be a test database: a cached configuration ignores the
+     * settings of the tests. phema:setup:fresh would drop it all.
+     */
+    private function refuseForeignTables(?string $connection, bool $views): void
+    {
+        $migrator = $this->app->make(Migrator::class);
+        $name = $this->app->make(SchemaLoad::class)->connectionName($connection);
+
+        try {
+            // What a lagging read server shows must not decide what is dropped.
+            $this->app->make(SchemaLoad::class)->connection($name)->useWriteConnectionWhenReading();
+
+            $exists = false;
+            $migrator->usingConnection($connection, function () use ($migrator, &$exists): void {
+                $exists = $migrator->repositoryExists();
+            });
+
+            if ($exists) {
+                return;
+            }
+
+            $target = WipeTarget::of($this->app->make(DatabaseManager::class), $name);
+            $tables = $target->leftovers($views, $this->app->make(ExtensionTables::class));
+        } catch (Throwable $error) {
+            throw new RuntimeException("Phema could not prepare the test database: {$error->getMessage()}", previous: $error);
+        }
+
+        if ($tables === []) {
+            return;
+        }
+
+        $database = $target->database() ?? $target->connection->getDatabaseName();
+
+        throw new RuntimeException(
+            "Phema could not prepare the test database: [{$database}] on the [{$name}] connection has tables "
+            .'['.implode(', ', array_slice($tables, 0, 5)).(count($tables) > 5 ? ', ...' : '').'] but no migrations table, '
+            .'so it may not be a test database. Nothing was dropped; migrate:fresh would keep these tables too. '
+            ."If it is the test database, for example after a preparation that failed half way, run \"php artisan phema:setup:fresh --database={$name}\" "
+            .'against it by hand, or for parallel testing add --recreate-databases once.'
+        );
     }
 
     /**
@@ -74,6 +128,10 @@ final readonly class PrepareTestDatabase
         // A test that mocks the console would otherwise answer for this command.
         /** @var array{concrete: Closure, shared: bool}|null $previous */
         $previous = $this->app->getBindings()[OutputStyle::class] ?? null;
+        // One registered with instance() is not among the bindings.
+        $instance = $this->app->resolved(OutputStyle::class) && $this->app->isShared(OutputStyle::class)
+            ? $this->app->make(OutputStyle::class)
+            : null;
         $this->app->offsetUnset(OutputStyle::class);
         $output = new BufferedOutput;
 
@@ -82,6 +140,10 @@ final readonly class PrepareTestDatabase
         } finally {
             if ($previous !== null) {
                 $this->app->bind(OutputStyle::class, $previous['concrete'], $previous['shared']);
+            }
+
+            if ($instance !== null) {
+                $this->app->instance(OutputStyle::class, $instance);
             }
         }
 

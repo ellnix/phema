@@ -9,6 +9,8 @@ use Phema\Testing\PrepareTestDatabase;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\SetupApp;
 use Phema\Tests\Support\TestDatabase;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Process\Process;
 
 /**
@@ -48,7 +50,51 @@ function preparedRun(SetupApp $app, TestDatabase $database, string $case, ?strin
     return [$exit, $process->getOutput().$process->getErrorOutput(), is_file($log) ? (file($log, FILE_IGNORE_NEW_LINES) ?: []) : []];
 }
 
+/** What migrate leaves behind, under the configured name. */
+function migrationsTable(TestDatabase $database): void
+{
+    Artisan::call('migrate:install', ['--database' => $database->connection]);
+}
+
 foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
+    test("{$engine}: a test run keeps tables that no migrations table vouches for", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+
+            [$exit, $output, $prepared] = preparedRun($app, $database, 'ClassCase');
+
+            expect($exit)->not->toBe(0)
+                ->and($output)->toContain('has tables [')->toContain('no migrations table')->toContain($database->name)
+                ->toContain('phema:setup:fresh --database=prepared')
+                ->and($prepared)->toBe([])
+                ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep');
+        });
+    });
+
+    test("{$engine}: the migrations table is the configured one, with its prefix, on the named connection", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a', ['prefix' => 'app_']);
+            $default = $app->database('b');
+            $app->default($default);
+            config(['database.migrations' => ['table' => 'applied']]);
+            SetupApp::precious($database);
+            // Neither the default connection's, nor one by another name, counts.
+            migrationsTable($default);
+            SetupApp::precious($database, 'migrations');
+            $prepare = fn () => app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
+
+            expect($prepare)->toThrow(RuntimeException::class, "[{$database->connection}] connection has tables")
+                ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep');
+
+            migrationsTable($database);
+            $prepare();
+
+            expect(SetupApp::schema($database)->hasTable('precious'))->toBeFalse()
+                ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+        });
+    });
+
     test("{$engine}: a test run prepares the database once and keeps each test in a transaction", function () use ($engine) {
         SetupApp::run($engine, function (SetupApp $app): void {
             $database = $app->database();
@@ -66,6 +112,7 @@ foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
         SetupApp::run($engine, function (SetupApp $app): void {
             $database = $app->database();
             SetupApp::precious($database);
+            migrationsTable($database);
 
             [$exit, $output] = preparedRun($app, $database, 'ClassCase', $app->file('broken.php', '<?php return new class {'));
 
@@ -138,6 +185,7 @@ foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
         SetupApp::run($engine, function (SetupApp $app) use ($guard, $message): void {
             $database = $app->database();
             SetupApp::precious($database);
+            migrationsTable($database);
 
             [$exit, $output] = preparedRun($app, $database, 'ClassCase', guard: $guard);
 
@@ -167,6 +215,7 @@ foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
         SetupApp::run($engine, function (SetupApp $app): void {
             $database = $app->database();
             SetupApp::precious($database);
+            migrationsTable($database);
             $prepare = fn (array $options) => app(PrepareTestDatabase::class)->from(['--database' => $database->connection] + $options);
 
             expect(fn () => $prepare(['--step' => true]))->toThrow(InvalidArgumentException::class, '[--step]')
@@ -189,6 +238,7 @@ foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
 
             $database = $app->database();
             SetupApp::precious($database);
+            migrationsTable($database);
             $break($app);
 
             expect(fn () => app(PrepareTestDatabase::class)->from(['--database' => $database->connection] + $options))
@@ -214,6 +264,115 @@ foreach (Engines::only('sqlite')->run as $engine) {
             expect(fn () => app(PrepareTestDatabase::class)->from(['--database' => $database->connection]))
                 ->toThrow(RuntimeException::class, 'must return an instance')
                 ->and(app()->bound(OutputStyle::class))->toBeTrue();
+        });
+    });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('views of a SQLite file count, and its own tables do not', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            $connection = DB::connection($database->connection);
+            $prepare = fn () => app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
+            $connection->statement('create view one as select 1 as one');
+
+            expect($prepare)->toThrow(RuntimeException::class, 'has tables [main.one]');
+
+            $connection->statement('drop view one');
+            // Leaves sqlite_sequence behind.
+            $connection->statement('create table gone (id integer primary key autoincrement)');
+            $connection->statement('drop table gone');
+            $prepare();
+
+            expect(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+        });
+    });
+
+    test('a migrations table that only a read server has does not let the preparation drop anything', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a');
+            $replica = $app->database('b');
+            SetupApp::precious($database);
+            migrationsTable($replica);
+            $connection = "database.connections.{$database->connection}";
+            config([
+                "{$connection}.read" => ['database' => config("database.connections.{$replica->connection}.database")],
+                "{$connection}.write" => ['database' => config("{$connection}.database")],
+            ]);
+            DB::purge($database->connection);
+
+            expect(fn () => app(PrepareTestDatabase::class)->from(['--database' => $database->connection]))
+                ->toThrow(RuntimeException::class, 'has tables [main.precious]');
+        });
+    });
+
+    test('a LazilyRefreshDatabase preparation that failed in a request is tried again', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            [$exit, $output] = preparedRun($app, $app->database(), 'LazyFailCase', $app->file('broken.php', '<?php return 1;'));
+
+            expect($output)->toContain('OK (1 test')
+                ->and($exit)->toBe(0);
+        });
+    });
+}
+
+foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
+    test("{$engine}: views count where they would be dropped", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            DB::connection($database->connection)->statement('create view one as select 1 as one');
+            $prepare = fn (bool $views) => app(PrepareTestDatabase::class)->from(['--database' => $database->connection, '--drop-views' => $views]);
+
+            expect(fn () => $prepare(true))->toThrow(RuntimeException::class, 'has tables [');
+
+            $prepare(false);
+
+            expect(SetupApp::schema($database)->hasView('one'))->toBeTrue();
+        });
+    });
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('tables that db:wipe keeps do not count', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a', ['dont_drop' => ['kept']]);
+            SetupApp::precious($database, 'kept');
+
+            app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
+
+            expect(SetupApp::table($database, 'kept')->value('value'))->toBe('keep')
+                ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+        });
+    });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('a console output registered as an instance is back after the preparation', function (bool $bound) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($bound): void {
+            $database = $app->database();
+
+            if ($bound) {
+                app()->bind(OutputStyle::class, fn () => throw new LogicException('the binding'));
+            }
+
+            $mine = new OutputStyle(new ArrayInput([]), new BufferedOutput);
+            app()->instance(OutputStyle::class, $mine);
+
+            app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
+
+            expect(app(OutputStyle::class))->toBe($mine);
+        });
+    })->with(['alone' => false, 'over a binding' => true]);
+
+    test('a console output singleton keeps the instance it has made', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            app()->singleton(OutputStyle::class, fn () => new OutputStyle(new ArrayInput([]), new BufferedOutput));
+            $made = app(OutputStyle::class);
+
+            app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
+
+            expect(app(OutputStyle::class))->toBe($made);
         });
     });
 }

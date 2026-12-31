@@ -192,7 +192,9 @@ class OrderTest extends TestCase
 - **Rows that migrations inserted are missing.** The schema file holds no data, and the migrations recorded in it do not run. Tests that rely on such rows need a seeder, for example through `protected $seed = true;`.
 - **Tables that recorded migrations made on another connection are missing.** The file describes one database. A test suite that needs them should stay on `RefreshDatabase`.
 
-The preparation is `phema:setup:fresh`, so **it drops every table** of the test database, and refuses as that command does: in production, with destructive commands prohibited, or when a [check fails](#when-a-setup-is-refused). It never asks and never forces, so unlike `migrate:fresh` in a test run it does not create a missing database. It fails when there is no schema file, and it never writes one.
+The preparation is `phema:setup:fresh`, so **it drops every table** of the test database, and refuses as that command does: in production, with destructive commands prohibited, or when a [check fails](#when-a-setup-is-refused).
+
+The trait also refuses a database that **has tables but no migrations table**, where `migrate:fresh` would keep them: it may not be a test database, for instance when a cached configuration ignores the settings in `phpunit.xml`. The migrations table is the configured one, with the connection's prefix. Tables that `db:wipe` keeps do not count, and views do where they would be dropped, except on PostgreSQL. On MySQL and MariaDB a preparation that failed half way can leave such a database; `phema:setup:fresh`, run by hand against it, clears it, and with parallel testing `--recreate-databases` does. It never asks and never forces, so unlike `migrate:fresh` in a test run it does not create a missing database. It fails when there is no schema file, and it never writes one.
 
 `$seed`, `$seeder`, `$dropViews` and `$dropTypes` work as with `RefreshDatabase`. `$dropTypes` is for PostgreSQL only: elsewhere the preparation fails before it drops anything. Another option added in `migrateFreshUsing()` fails it too.
 
