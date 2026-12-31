@@ -74,9 +74,10 @@ interface Inspector
      * reports an unwritten action as "restrict", and can report "restrict" as
      * "no action" for a key added while foreign key checks were off. InnoDB
      * treats the two alike, so there the MySQL inspector supplies "onUpdate"
-     * and "onDelete" for every key, with null for both. On MySQL "restrict"
-     * is what was written and stands. The inspector tells the servers apart
-     * with $connection->isMaria(), since MariaDB can be behind the mysql
+     * and "onDelete" for every key, with null for both, except "no action" on
+     * delete where the server could not add the key without it. On MySQL
+     * "restrict" is what was written and stands. The inspector tells the servers
+     * apart with $connection->isMaria(), since MariaDB can be behind the mysql
      * driver.
      *
      * @return array<string, array<string, array{

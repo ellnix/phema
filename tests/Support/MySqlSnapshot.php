@@ -88,7 +88,7 @@ final class MySqlSnapshot
                     );
                     // Column options that InnoDB ignores.
                     $line = (string) preg_replace('/ \/\*!\d+ (?:COLUMN_FORMAT|STORAGE) \w+ \*\//', '', $line);
-                } elseif (preg_match(self::KEY_LINE, $line) === 1) {
+                } elseif (preg_match(self::KEY_LINE, $line) === 1 || str_starts_with($line, '  PRIMARY KEY ')) {
                     // Comments on indexes and constraints.
                     $line = (string) preg_replace("/ COMMENT '(?:[^']|'')*'$/", '', $line);
 
@@ -97,7 +97,8 @@ final class MySqlSnapshot
                         $line = (string) preg_replace('/ KEY_BLOCK_SIZE=\d+| USING BTREE\b/', '', $line);
 
                         foreach ($object['hashless'] as $index) {
-                            if (str_contains($line, "KEY {$index} (")) {
+                            // The primary key's line names no index.
+                            if (str_contains($line, $index === '`PRIMARY`' ? 'PRIMARY KEY (' : "KEY {$index} (")) {
                                 $line = str_replace(' USING HASH', '', $line);
                             }
                         }

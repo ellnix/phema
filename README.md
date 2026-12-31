@@ -290,7 +290,7 @@ Dumped and loaded on the same engine, the structure is the same, except for this
 | PostgreSQL | a plain unique index | a unique constraint: drop it with `dropUnique`, not `dropIndex` |
 | MySQL, MariaDB | integer display widths, except `tinyint(1)` | no width |
 | MySQL, MariaDB | no row format, while the connection's `engine` setting names one | that row format |
-| MariaDB | a foreign key with `RESTRICT` or `NO ACTION` | no action written, which MariaDB treats the same |
+| MariaDB | a foreign key with `RESTRICT` or `NO ACTION` | no action written, which MariaDB treats the same; `on delete no action` is written where MariaDB cannot make the key without it |
 | SQLite | an inline `UNIQUE` | a unique index with Laravel's usual name |
 | SQLite | `int`, `tinyint`, `smallint`, `mediumint` or `bigint` outside the primary key; inside it they cannot be dumped | `integer`, which stores the same values |
 | SQLite | `INTEGER PRIMARY KEY` without `AUTOINCREMENT` | with it: the highest deleted id is not used again |
