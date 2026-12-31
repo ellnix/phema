@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On MariaDB, unique indexes `using hash` no longer load as btree indexes. A file that asks for a hash index where a foreign key has no other index to use now fails to load; before, such a file could load with that index as btree.
+
 ## [0.2.0] - 2026-12-31
 
 ### Changed
