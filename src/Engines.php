@@ -35,11 +35,14 @@ final readonly class Engines
         private array $classes = self::CLASSES,
     ) {}
 
-    public function inspector(Connection $connection): Inspector
+    /**
+     * @param  ?ServerNames  $names  The dump's, to ask the server once.
+     */
+    public function inspector(Connection $connection, ?ServerNames $names = null): Inspector
     {
         [$class] = $this->classes($connection);
 
-        return new $class;
+        return $class === MySqlInspector::class ? new MySqlInspector($names) : new $class;
     }
 
     /**
