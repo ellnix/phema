@@ -141,16 +141,15 @@ foreach (MySql::variants() as $variant) {
             $a = MySql::onPrefix($a, 'Pre_');
             $b = MySql::onPrefix($b, 'Pre_');
             $maria = $a->isMaria();
-            // MariaDB adds this key only with "no action", keeps a hash index, and needs both looked up by table.
+            // MariaDB adds this key only with "no action" and keeps a hash index; both are looked up by table.
             $a->statement('create table Pre_parents (id int primary key, code int null, unique by_code (code))');
             $a->statement('create table Pre_children (id int primary key, code int not null, other int, added timestamp(3) not null default current_timestamp(3), '
                 .'key by_code (code), unique by_other (other)'.($maria ? ' using hash' : '').', '
-                .'constraint child_parent foreign key (code) references Pre_parents (code)'
-                .($maria ? ' on delete no action on update cascade' : '').')');
+                .'constraint child_parent foreign key (code) references Pre_parents (code) on delete no action on update cascade)');
 
             [$file] = configuredDump($a);
 
-            expect(str_contains($file, "->onDelete('no action')"))->toBe($maria);
+            expect($file)->toContain("->onDelete('no action')");
             expect(str_contains($file, "'hash'"))->toBe($maria);
 
             configuredLoad($a, $b);
