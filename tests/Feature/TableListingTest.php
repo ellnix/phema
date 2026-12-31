@@ -191,9 +191,11 @@ function dumpQueries(string $engine, int $tables): array
     $definitions = 0;
 
     withListed($engine, $ddl, function (Connection $connection, TestDatabase $database) use ($engine, &$sent, &$definitions): void {
-        $shown = fn (): int => $engine === 'pgsql'
-            ? 0
-            : (int) data_get($connection->selectOne("show session status like 'Com_show_create_table'"), 'Value');
+        $shown = function () use ($connection, $engine): int {
+            $count = $engine === 'pgsql' ? 0 : data_get($connection->selectOne("show session status like 'Com_show_create_table'"), 'Value');
+
+            return is_numeric($count) ? (int) $count : throw new RuntimeException('The server tells no count.');
+        };
         $before = $shown();
         $connection->enableQueryLog();
 
