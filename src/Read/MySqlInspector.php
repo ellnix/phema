@@ -154,7 +154,7 @@ final class MySqlInspector implements Inspector
     /**
      * In strict mode MariaDB adds a key that cascades updates from a column that
      * may not be null into one that may only with "on delete no action" (or
-     * cascade). That and "restrict" act alike, and it may report either word for
+     * cascade). That and "restrict" act alike on rows, and it may report either word for
      * the other, so the columns decide. MySQL takes any of them; it gets the
      * same answer, so that its file loads into MariaDB and both write the same.
      *
@@ -1319,7 +1319,7 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * InnoDB treats "restrict", "no action" and no clause alike, and MariaDB
+     * "restrict", "no action" and no clause act alike on rows, and MariaDB
      * does not report which was written, so all of them are null on both
      * servers. An unknown rule becomes null here and a problem in problems().
      *

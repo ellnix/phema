@@ -72,8 +72,8 @@ interface Inspector
      *
      * The reader turns Laravel's "no action" into null. A MariaDB server
      * reports an unwritten action as "restrict", and can report "restrict" as
-     * "no action" for a key added while foreign key checks were off. InnoDB
-     * treats the two alike, on MySQL as well, so the MySQL inspector supplies
+     * "no action" for a key added while foreign key checks were off. The two
+     * act alike on rows, on MySQL as well, so the MySQL inspector supplies
      * "onUpdate" and "onDelete" for every key, with null for both, and both
      * servers write the same file. The exception is "no action" on delete where
      * MariaDB could not add the key without it.
