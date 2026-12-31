@@ -17,6 +17,7 @@ use Phema\Console\SchemaLoad;
 use Phema\Console\WipeTarget;
 use Phema\Dump\AutoDump;
 use Phema\Dump\SchemaFile;
+use Phema\LaravelCleanup;
 use Phema\Read\ExtensionTables;
 use RuntimeException;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -94,19 +95,12 @@ final readonly class PrepareTestDatabase
             $this->app->make(SchemaLoad::class)->connection($name)->useWriteConnectionWhenReading();
 
             $exists = false;
-            $failure = null;
-            // Laravel 12.20 stays on the connection when the closure throws.
-            $migrator->usingConnection($connection, function () use ($migrator, &$exists, &$failure): void {
-                try {
+            LaravelCleanup::around(
+                fn (Closure $callback): mixed => $migrator->usingConnection($connection, $callback),
+                function () use ($migrator, &$exists): void {
                     $exists = $migrator->repositoryExists();
-                } catch (Throwable $error) {
-                    $failure = $error;
-                }
-            });
-
-            if ($failure !== null) {
-                throw $failure;
-            }
+                },
+            );
 
             if ($exists) {
                 return;

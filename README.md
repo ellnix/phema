@@ -198,7 +198,7 @@ The trait also refuses a database that has no migrations table and yet holds som
 
 On MySQL and MariaDB a preparation that failed half way can leave such a database; `phema:setup:fresh`, run by hand against it, clears it. Such a command does not read `phpunit.xml`, so give it the test settings, for example with `--env=testing` and a `.env.testing`, and check the database it names: outside production it does not ask. With parallel testing, `--recreate-databases` clears it instead.
 
-The preparation never asks and never forces, so unlike `migrate:fresh` in a test run it does not create a missing database. It fails when there is no schema file, and it never writes one.
+The preparation never asks and never forces, so unlike `migrate:fresh` in a test run it does not create a missing database. It fails when there is no schema file, and it never writes one. If the schema file was edited beyond what Phema can check, `phema:setup:fresh` warns, but the trait does not show that warning when the preparation succeeds.
 
 `$seed`, `$seeder`, `$dropViews` and `$dropTypes` work as with `RefreshDatabase`. `$dropTypes` is for PostgreSQL only: elsewhere the preparation fails before it drops anything. Another option added in `migrateFreshUsing()` fails it too.
 

@@ -3,11 +3,12 @@
 declare(strict_types=1);
 
 use Illuminate\Console\OutputStyle;
-use Illuminate\Database\Migrations\Migrator;
+use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\ParallelRunner;
 use Phema\Testing\PrepareTestDatabase;
+use Phema\Tests\Support\CarelessLaravel;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\SetupApp;
 use Phema\Tests\Support\TestDatabase;
@@ -432,24 +433,15 @@ foreach (Engines::only('sqlite')->run as $engine) {
         'failing in the load' => ['<?php return new class extends Phema\PhemaSchema { public function definition(): void { throw new LogicException("no"); } public function migrations(): array { return []; } };'],
     ]);
 
+    afterEach(function (): void {
+        (new ReflectionProperty(Connection::class, 'resolvers'))->setValue(null, []);
+    });
+
     test('a database that cannot be asked leaves the default connection as it was', function () use ($engine) {
         SetupApp::run($engine, function (SetupApp $app): void {
             $database = $app->database();
             $default = DB::getDefaultConnection();
-            // usingConnection() as Laravel 12.20 has it.
-            app()->instance('migrator', new class(app('migration.repository'), app('db'), app('files'), app('events')) extends Migrator
-            {
-                public function usingConnection($name, callable $callback): mixed
-                {
-                    $previous = $this->resolver->getDefaultConnection();
-                    $this->setConnection($name);
-                    $result = $callback();
-                    $this->setConnection($previous);
-
-                    return $result;
-                }
-            });
-            app()->alias('migrator', Migrator::class);
+            CarelessLaravel::install();
             $app->file('broken.sqlite', str_repeat('not a database ', 100));
             config(["database.connections.{$database->connection}.database" => dirname($app->file('x', '')).'/broken.sqlite']);
             DB::purge($database->connection);

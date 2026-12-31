@@ -35,6 +35,8 @@ final class CarelessLaravel
             }
         });
 
+        // Under its class name too, which some ask for.
+        app()->alias('migrator', Migrator::class);
         app()->instance('migrator', new class(app('migration.repository'), app('db'), app('files'), app('events')) extends Migrator
         {
             public function usingConnection($name, callable $callback): mixed
