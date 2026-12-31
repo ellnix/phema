@@ -137,6 +137,11 @@ final readonly class SchemaFile
         return $schema;
     }
 
+    public function source(): string
+    {
+        return $this->files->get($this->path());
+    }
+
     /**
      * Changes when the content does; null while there is no file.
      */

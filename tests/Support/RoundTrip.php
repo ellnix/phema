@@ -8,6 +8,7 @@ use Closure;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Phema\Dump\SchemaFile;
+use Phema\Dump\SchemaShape;
 use Phema\Load\Loader;
 use RuntimeException;
 
@@ -37,6 +38,12 @@ final class RoundTrip
 
             $first = self::dump($a, $path);
 
+            // What phema:setup:fresh does with a dump before it drops anything.
+            if (! SchemaShape::matches($first)) {
+                throw new RuntimeException("The dump was not recognised:\n{$first}");
+            }
+
+            app(Loader::class)->dryRun(DB::connection($b->connection), app(SchemaFile::class)->load());
             app(Loader::class)->load(DB::connection($b->connection), app(SchemaFile::class)->load());
 
             return [

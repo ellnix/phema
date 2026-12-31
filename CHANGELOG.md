@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `phema:setup:fresh` now checks the whole schema file before it drops anything, so a refused expression or an error inside `definition()` leaves the old tables in place.
+- `phema:setup:fresh` now checks a schema file as `phema:dump` writes it before it drops anything, so what Phema would refuse, such as an SQL expression added to it, leaves the old tables in place. A file changed by hand beyond that form is loaded as before, with a warning.
 
 ## [0.2.1] - 2026-12-31
 

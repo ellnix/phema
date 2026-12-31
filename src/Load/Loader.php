@@ -7,7 +7,6 @@ namespace Phema\Load;
 use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
-use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\Schema\Blueprint;
 use Phema\PdoParser;
@@ -19,7 +18,6 @@ final readonly class Loader
 {
     public function __construct(
         private Migrator $migrator,
-        private DatabaseManager $databases,
     ) {}
 
     /**
@@ -59,70 +57,27 @@ final readonly class Loader
     }
 
     /**
-     * Compiles and checks what load() would send, without sending it. Every
-     * connection only pretends, so that a query the file makes itself changes
-     * nothing. It gets an empty answer too, and what fails after one might well
-     * succeed in a load.
-     *
-     * @return ?string Why the file could not be checked to its end, if so.
+     * Compiles and checks what load() would send, without sending it. This runs
+     * definition(), so only for a file that may run twice, see SchemaShape.
+     * The connection also pretends: an application may give its schema builder
+     * another blueprint, which would send what it builds.
      *
      * @throws LoadFailed When a load would fail.
      */
-    public function dryRun(Connection $connection, PhemaSchema $schema): ?string
+    public function dryRun(Connection $connection, PhemaSchema $schema): void
     {
-        $failure = null;
-        $asked = false;
-
-        $this->withLoadBlueprint($connection, new PendingKeys(dryRun: true), function (Connection $connection) use ($schema, &$failure, &$asked): void {
-            $connections = $this->everyConnection($connection);
-
-            $work = function () use ($schema, $connections, &$failure, &$asked): void {
-                try {
+        $this->withLoadBlueprint($connection, new PendingKeys(dryRun: true), function (Connection $connection) use ($schema): void {
+            try {
+                $connection->pretend(function () use ($schema): void {
                     $schema->definition();
                     LoadBlueprint::finishKeys();
-                } catch (Throwable $exception) {
-                    $failure = $exception;
-                    $asked = array_filter($connections, static fn (Connection $each): bool => $each->getQueryLog() !== []) !== [];
-                }
-            };
-
-            array_reduce(
-                $connections,
-                static fn (Closure $inner, Connection $each): Closure => static fn (): array => $each->pretend($inner),
-                $work,
-            )();
-        });
-
-        if ($failure === null) {
-            return null;
-        }
-
-        $failure = $failure instanceof LoadFailed ? $failure : LoadFailed::forDefinition($failure);
-
-        return $asked ? $failure->reason : throw $failure;
-    }
-
-    /**
-     * The one loaded into, those already open and whatever a configured name can
-     * lead to. Making a connection does not yet reach its server.
-     *
-     * @return list<Connection>
-     */
-    private function everyConnection(Connection $target): array
-    {
-        $connections = [$target, ...array_values($this->databases->getConnections())];
-
-        foreach (array_keys((array) config('database.connections')) as $name) {
-            foreach (['', '::read', '::write', '::direct'] as $type) {
-                try {
-                    $connections[] = $this->databases->connection($name.$type);
-                } catch (Throwable) {
-                    // What cannot be made is nothing the file could query.
-                }
+                });
+            } catch (LoadFailed $exception) {
+                throw $exception;
+            } catch (Throwable $exception) {
+                throw LoadFailed::forDefinition($exception);
             }
-        }
-
-        return array_values(array_combine(array_map(spl_object_id(...), $connections), $connections));
+        });
     }
 
     /**

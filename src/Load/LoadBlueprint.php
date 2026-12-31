@@ -64,8 +64,7 @@ final class LoadBlueprint extends Blueprint
             $statements = $this->toSql();
             $keyed = null;
 
-            // A dry run asks nothing, so it compiles the statements one by one.
-            $creates = ! self::pending()->dryRun && $this->creating() && in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true);
+            $creates = $this->creating() && in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true);
 
             if ($creates && ! $this->needsItsOwnStatements()) {
                 [$statements, $keyed] = $this->inOneStatement($statements);
@@ -95,7 +94,8 @@ final class LoadBlueprint extends Blueprint
     private function needsItsOwnStatements(): bool
     {
         // Asked for every table, so that the first answer comes before any is created.
-        $awaited = self::pending()->awaits($this->connection, $this->getTable());
+        // A dry run does not ask: it gets no answers, and needs one to lower a name such as "Défauts".
+        $awaited = ! self::pending()->dryRun && self::pending()->awaits($this->connection, $this->getTable());
 
         foreach ($this->commands as $command) {
             if (in_array($command->get('name'), ['primary', 'unique', 'index'], true)
