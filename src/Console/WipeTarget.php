@@ -253,32 +253,76 @@ final readonly class WipeTarget
      */
     public function leftovers(bool $views, ExtensionTables $extensionTables): array
     {
-        $schema = match ($this->connection->getDriverName()) {
+        // Extensions such as PostGIS own views that no wipe can drop.
+        $views = ($views || $this->isSqliteFile()) && $this->connection->getDriverName() !== 'pgsql';
+
+        return [...$this->tables($extensionTables), ...($views ? $this->views($extensionTables) : [])];
+    }
+
+    /**
+     * What there is now that a wipe with these options would drop.
+     *
+     * @return array{tables: list<string>, views: list<string>, types: list<string>}
+     */
+    public function contents(bool $views, bool $types, ExtensionTables $extensionTables): array
+    {
+        $found = [];
+
+        if ($types && $this->connection->getDriverName() === 'pgsql') {
+            // Array and multirange types come and go with another, and db:wipe skips them.
+            foreach ($this->connection->getSchemaBuilder()->getTypes($this->schemas()) as $type) {
+                if (! $type['implicit']) {
+                    $found[] = $type['schema_qualified_name'];
+                }
+            }
+        }
+
+        return [
+            'tables' => $this->tables($extensionTables),
+            // A SQLite file is emptied, and a database in memory ends with its connection.
+            'views' => $views || $this->connection->getDriverName() === 'sqlite' ? $this->views($extensionTables) : [],
+            'types' => $found,
+        ];
+    }
+
+    /**
+     * @return list<string> Those db:wipe drops.
+     */
+    private function tables(ExtensionTables $extensionTables): array
+    {
+        $allowed = [...$extensionTables->in($this->connection), ...$this->kept()];
+        $tables = [];
+
+        foreach ($this->connection->getSchemaBuilder()->getTables($this->wipedSchemas()) as $table) {
+            if (array_intersect([$table['name'], $table['schema_qualified_name']], $allowed) === []) {
+                $tables[] = $table['schema_qualified_name'];
+            }
+        }
+
+        return $tables;
+    }
+
+    /**
+     * @return list<string> Those no extension owns.
+     */
+    private function views(ExtensionTables $extensionTables): array
+    {
+        $views = array_column($this->connection->getSchemaBuilder()->getViews($this->wipedSchemas()), 'schema_qualified_name');
+
+        return array_values(array_diff($views, $extensionTables->views($this->connection)));
+    }
+
+    /**
+     * @return string|list<string>|null The schema or schemas db:wipe empties.
+     */
+    private function wipedSchemas(): string|array|null
+    {
+        return match ($this->connection->getDriverName()) {
             'sqlite' => 'main',
             'pgsql' => $this->schemas(),
             'mysql', 'mariadb' => $this->connection->getDatabaseName(),
             default => null,
         };
-        $builder = $this->connection->getSchemaBuilder();
-        $allowed = [...$extensionTables->in($this->connection), ...$this->kept()];
-        $left = [];
-
-        foreach ($builder->getTables($schema) as $table) {
-            if (array_intersect([$table['name'], $table['schema_qualified_name']], $allowed) === []) {
-                $left[] = $table['schema_qualified_name'];
-            }
-        }
-
-        if ($views || $this->isSqliteFile()) {
-            foreach ($builder->getViews($schema) as $view) {
-                // Extensions such as PostGIS own views that no wipe can drop.
-                if ($this->connection->getDriverName() !== 'pgsql') {
-                    $left[] = $view['schema_qualified_name'];
-                }
-            }
-        }
-
-        return $left;
     }
 
     private function isSqliteFile(): bool

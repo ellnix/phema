@@ -161,6 +161,56 @@ Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `
 
 `phema:setup` and `phema:setup:fresh` never load Laravel's own `database/schema/*.sql` dumps.
 
+## Preparing the test database
+
+`Phema\Testing\RefreshDatabaseFromSchema` takes the place of Laravel's `RefreshDatabase`. It prepares the test database from the schema file and the migrations that are not in it yet, instead of running every migration. Everything else is `RefreshDatabase`: the database is prepared once per test run, or once per process with parallel testing, and each test runs in a transaction.
+
+With Pest, in `tests/Pest.php`:
+
+```php
+use Phema\Testing\RefreshDatabaseFromSchema;
+
+pest()->extend(Tests\TestCase::class)
+    ->use(RefreshDatabaseFromSchema::class)
+    ->in('Feature');
+```
+
+With PHPUnit:
+
+```php
+use Phema\Testing\RefreshDatabaseFromSchema;
+use Tests\TestCase;
+
+class OrderTest extends TestCase
+{
+    use RefreshDatabaseFromSchema;
+}
+```
+
+**The database is not the same as after `migrate:fresh` in two ways.** Check both before you switch:
+
+- **Rows that migrations inserted are missing.** The schema file holds no data, and the migrations recorded in it do not run. Tests that rely on such rows need a seeder, for example through `protected $seed = true;`.
+- **Tables that recorded migrations made on another connection are missing.** The file describes one database. A test suite that needs them should stay on `RefreshDatabase`.
+
+The preparation is `phema:setup:fresh`, so **it drops every table** of the test database, and refuses as that command does: in production, with destructive commands prohibited, or when a [check fails](#when-a-setup-is-refused).
+
+The trait also refuses a database that has no migrations table and yet holds something the preparation would drop, where `migrate:fresh` would keep it: it may not be a test database, for instance when a cached configuration ignores the settings in `phpunit.xml`. That is tables, views with `$dropViews` (and always on SQLite, where the wipe takes them anyway), and on PostgreSQL types with `$dropTypes`. The migrations table is the configured one, with the connection's prefix. What `db:wipe` keeps does not count, nor does what an extension owns.
+
+On MySQL and MariaDB a preparation that failed half way can leave such a database; `phema:setup:fresh`, run by hand against it, clears it. Such a command does not read `phpunit.xml`, so give it the test settings, for example with `--env=testing` and a `.env.testing`, and check the database it names: outside production it does not ask. With parallel testing, `--recreate-databases` clears it instead.
+
+The preparation never asks and never forces, so unlike `migrate:fresh` in a test run it does not create a missing database. It fails when there is no schema file, and it never writes one. If the schema file was edited beyond what Phema can check, `phema:setup:fresh` warns, but the trait does not show that warning when the preparation succeeds.
+
+`$seed`, `$seeder`, `$dropViews` and `$dropTypes` work as with `RefreshDatabase`. `$dropTypes` is for PostgreSQL only: elsewhere the preparation fails before it drops anything. Another option added in `migrateFreshUsing()` fails it too.
+
+Replace `RefreshDatabase` wherever it is used: a test class that uses it again, under a parent with this trait, goes back to `migrate:fresh`. A class with its own `migrateDatabases()` replaces the preparation too; the `beforeRefreshingDatabase()` and `afterRefreshingDatabase()` hooks work as before. To keep `LazilyRefreshDatabase`, use both in one class:
+
+```php
+use LazilyRefreshDatabase, RefreshDatabaseFromSchema {
+    LazilyRefreshDatabase::refreshDatabase insteadof RefreshDatabaseFromSchema;
+    RefreshDatabaseFromSchema::migrateDatabases insteadof LazilyRefreshDatabase;
+}
+```
+
 ## Configuration
 
 `config/phema.php` has four settings:
