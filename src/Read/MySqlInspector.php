@@ -132,21 +132,19 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * @return array<string, array<string, array{onUpdate: 'cascade'|'restrict'|'set null'|'set default'|null, onDelete: 'cascade'|'restrict'|'set null'|'set default'|'no action'|null}>>
+     * @return array<string, array<string, array{onUpdate: 'cascade'|'set null'|'set default'|null, onDelete: 'cascade'|'set null'|'set default'|'no action'|null}>>
      */
     private function readForeignKeyFacts(MySqlConnection $connection): array
     {
         $facts = [];
-        $maria = $connection->isMaria();
         $keys = $this->foreignKeys($connection, $this->baseTables($connection));
-
-        $needing = $maria ? $this->keysThatNeedNoAction($connection, $keys) : [];
+        $needing = $this->keysThatNeedNoAction($connection, $keys);
 
         foreach ($keys as $row) {
             ['table_name' => $table, 'name' => $name] = ['table_name' => $this->text($row, 'table_name'), 'name' => $this->text($row, 'name')];
             $facts[$table][$name] = [
-                'onUpdate' => $this->action($this->text($row, 'update_rule'), $maria),
-                'onDelete' => isset($needing[$table][$name]) ? 'no action' : $this->action($this->text($row, 'delete_rule'), $maria),
+                'onUpdate' => $this->action($this->text($row, 'update_rule')),
+                'onDelete' => isset($needing[$table][$name]) ? 'no action' : $this->action($this->text($row, 'delete_rule')),
             ];
         }
 
@@ -157,7 +155,8 @@ final class MySqlInspector implements Inspector
      * In strict mode MariaDB adds a key that cascades updates from a column that
      * may not be null into one that may only with "on delete no action" (or
      * cascade). That and "restrict" act alike, and it may report either word for
-     * the other, so the columns decide.
+     * the other, so the columns decide. MySQL takes any of them; it gets the
+     * same answer, so that its file loads into MariaDB and both write the same.
      *
      * @param  list<Row>  $keys
      * @return array<string, array<string, true>> By table, without prefix, then constraint name.
@@ -1320,18 +1319,18 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * An unknown rule becomes null here and a problem in problems().
+     * InnoDB treats "restrict", "no action" and no clause alike, and MariaDB
+     * does not report which was written, so all of them are null on both
+     * servers. An unknown rule becomes null here and a problem in problems().
      *
-     * @return 'cascade'|'restrict'|'set null'|'set default'|null
+     * @return 'cascade'|'set null'|'set default'|null
      */
-    private function action(string $rule, bool $maria): ?string
+    private function action(string $rule): ?string
     {
         return match ($rule) {
             'CASCADE' => 'cascade',
             'SET NULL' => 'set null',
             'SET DEFAULT' => 'set default',
-            // MariaDB does not report which of the two was written.
-            'RESTRICT' => $maria ? null : 'restrict',
             default => null,
         };
     }

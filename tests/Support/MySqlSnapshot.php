@@ -104,10 +104,8 @@ final class MySqlSnapshot
                         }
                     }
 
-                    // MariaDB treats RESTRICT and NO ACTION alike.
-                    if ($maria) {
-                        $line = (string) preg_replace('/ ON (?:DELETE|UPDATE) (?:RESTRICT|NO ACTION)/', '', $line);
-                    }
+                    // RESTRICT and NO ACTION are alike, and neither is written.
+                    $line = (string) preg_replace('/ ON (?:DELETE|UPDATE) (?:RESTRICT|NO ACTION)/', '', $line);
                 } elseif (str_starts_with($line, ') ')) {
                     // Counters and start values, and storage.
                     $line = (string) preg_replace('~ AUTO_INCREMENT=\d+| /\*!\d+ AUTOEXTEND_SIZE=\d+ \*/~', '', $line);
