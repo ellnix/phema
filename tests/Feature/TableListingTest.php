@@ -244,6 +244,49 @@ foreach (array_intersect($plan->run, ['mariadb']) as $engine) {
     });
 }
 
+foreach (array_intersect($plan->run, ['mariadb']) as $engine) {
+    // The catalog takes "a" and "á" for one name. Laravel then mixes their keys itself, so it is no measure here.
+    it('keeps the MariaDB keys of tables apart whose names the catalog takes for one', function () use ($engine) {
+        $ddl = <<<'SQL'
+            create table parent (id int primary key);
+            create table `a` (c int, constraint same foreign key (c) references parent (id));
+            create table `á` (d int, constraint same foreign key (d) references parent (id));
+            SQL;
+
+        withListed($engine, 'select 1', function (Connection $connection) use ($engine, $ddl): void {
+            if (version_compare($connection->getServerVersion(), '12.1', '<')) {
+                expect(fn () => Ddl::run($connection, $ddl))->toThrow(PDOException::class);
+
+                return;
+            }
+
+            Ddl::run($connection, $ddl);
+            $listing = new TableListing($connection);
+
+            expect(array_column($listing->foreignKeys('a'), 'columns'))->toBe([['c']])
+                ->and(array_column($listing->foreignKeys('á'), 'columns'))->toBe([['d']]);
+
+            // It takes databases of the same names, so it comes last.
+            $files = RoundTrip::of($engine, $ddl)['files'];
+
+            expect($files[1])->toBe($files[0]);
+        });
+    });
+}
+
+if (in_array('sqlite', $plan->run, true)) {
+    // PDO then gives NULL for the empty name of a column that a key does not name.
+    it('dumps an SQLite key without target columns where PDO turns empty strings into NULL', function () {
+        withListed('sqlite', 'create table t (id integer primary key autoincrement, up integer references t)', function (Connection $connection, TestDatabase $database): void {
+            $expected = dumpListed($database);
+            $connection->getPdo()->setAttribute(PDO::ATTR_ORACLE_NULLS, PDO::NULL_EMPTY_STRING);
+
+            expect($expected[0])->toBe(0)
+                ->and(dumpListed($database))->toBe($expected);
+        });
+    });
+}
+
 if (in_array('pgsql', $plan->run, true)) {
     it('lists prefixed, quoted and composite PostgreSQL tables of the current schema only', function () {
         $ddl = <<<'SQL'

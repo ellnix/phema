@@ -21,7 +21,8 @@ use UnexpectedValueException;
  * server cuts at group_concat_max_len and which split a name at its commas,
  * on every engine. SQLite is therefore asked here for its keys too.
  * MySQL's join also compares the table, as not every release of Laravel does:
- * MariaDB 12 lets two tables share a key name.
+ * MariaDB 12 lets two tables share a key name. It compares the bytes too, since
+ * the catalog takes table names such as "a" and "á" for one.
  *
  * An instance serves one dump, and remembers what it has read.
  *
@@ -83,14 +84,14 @@ final class TableListing
             rc.delete_rule as `on_delete`
         from information_schema.key_column_usage kc join information_schema.referential_constraints rc
         on kc.constraint_schema = rc.constraint_schema and kc.constraint_name = rc.constraint_name
-            and kc.table_name = rc.table_name
+            and kc.table_name = rc.table_name and binary kc.table_name = binary rc.table_name
         where kc.table_schema = schema() and kc.referenced_table_name is not null and rc.constraint_schema = schema()
         order by kc.table_name, kc.constraint_name, kc.ordinal_position
         SQL;
 
     private const string SQLITE_FOREIGN_KEYS = <<<'SQL'
         select id as `name`, `from` as `phema_column`, 'main' as `foreign_schema`, `table` as `foreign_table`,
-            coalesce(`to`, '') as `phema_foreign_column`, on_update, on_delete
+            `to` as `phema_foreign_column`, on_update, on_delete
         from pragma_foreign_key_list(?, 'main') order by id, seq
         SQL;
 
@@ -221,7 +222,9 @@ final class TableListing
      */
     private function sqliteKeys(string $table): array
     {
-        $keys = $this->keys(array_map($this->attributes(...), array_values($this->connection->selectFromWriteConnection(self::SQLITE_FOREIGN_KEYS, [$table]))));
+        $rows = array_map($this->attributes(...), array_values($this->connection->selectFromWriteConnection(self::SQLITE_FOREIGN_KEYS, [$table])));
+        // NULL where a key names no column, and where PDO turns empty strings into NULL.
+        $keys = $this->keys(array_map(fn (array $row): array => [...$row, 'phema_foreign_column' => $row['phema_foreign_column'] ?? ''], $rows));
 
         // "references users" names no columns, which Laravel reports as one empty name.
         return array_map(
