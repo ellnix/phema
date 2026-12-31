@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Phema\Read;
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Schema\Grammars\Grammar;
 
 /**
  * What Schema::getColumns() and getForeignKeys() report, for all tables of the
  * current schema in one query each: asking table by table costs two round trips
  * per table. The queries are Laravel's, without the filter on one table, and
- * the rows go through Laravel's processor. SQLite, which has no network to
- * cross, and engines without a query here are asked through Laravel.
+ * the rows go through Laravel's processor. Where Laravel releases ask
+ * differently, what the installed grammar compiles decides. SQLite, which has
+ * no network to cross, and engines without a query here are asked through
+ * Laravel.
  *
  * An instance serves one dump, and remembers what it has read.
  *
@@ -52,6 +55,41 @@ final class TableListing
         order by tc.relname, c.conname
         SQL;
 
+    /** The placeholders stand for the type's name and the type. */
+    private const string MYSQL_COLUMNS = <<<'SQL'
+        select c.table_name as phema_table, c.column_name as `name`, %s as `type_name`, %s as `type`,
+            c.collation_name as `collation`, c.is_nullable as `nullable`, c.column_default as `default`,
+            c.column_comment as `comment`, c.generation_expression as `expression`, c.extra as `extra`
+        from information_schema.columns c where c.table_schema = schema()
+        order by c.table_name, c.ordinal_position
+        SQL;
+
+    /**
+     * What newer releases report as "json" on MariaDB, which stores it as
+     * longtext. Binary, since the catalog takes "a" and "A" for one table.
+     */
+    private const string MARIADB_IS_JSON = <<<'SQL'
+        c.data_type = 'longtext' and exists (select 1 from information_schema.check_constraints k
+            where k.constraint_schema = schema() and k.table_name = c.table_name and binary k.table_name = binary c.table_name
+                and k.check_clause = concat('json_valid(`', replace(c.column_name, '`', '``'), '`)'))
+        SQL;
+
+    /** The placeholder stands for what newer releases add to the join. */
+    private const string MYSQL_FOREIGN_KEYS = <<<'SQL'
+        select kc.table_name as phema_table, kc.constraint_name as `name`,
+            group_concat(kc.column_name order by kc.ordinal_position) as `columns`,
+            kc.referenced_table_schema as `foreign_schema`,
+            kc.referenced_table_name as `foreign_table`,
+            group_concat(kc.referenced_column_name order by kc.ordinal_position) as `foreign_columns`,
+            rc.update_rule as `on_update`,
+            rc.delete_rule as `on_delete`
+        from information_schema.key_column_usage kc join information_schema.referential_constraints rc
+        on kc.constraint_schema = rc.constraint_schema and kc.constraint_name = rc.constraint_name %s
+        where kc.table_schema = schema() and kc.referenced_table_name is not null and rc.constraint_schema = schema()
+        group by kc.table_name, binary kc.table_name, kc.constraint_name, kc.referenced_table_schema,
+            kc.referenced_table_name, rc.update_rule, rc.delete_rule
+        SQL;
+
     /** @var ?array<array-key, list<array<string, mixed>>> By the table's name in the database. */
     private ?array $columns = null;
 
@@ -66,11 +104,15 @@ final class TableListing
      */
     public function columns(string $table): array
     {
-        if ($this->connection->getDriverName() !== 'pgsql') {
+        $this->columns ??= match ($this->connection->getDriverName()) {
+            'pgsql' => $this->byTable(self::POSTGRES_COLUMNS),
+            'mysql', 'mariadb' => $this->byTable($this->mySqlColumns()),
+            default => null,
+        };
+
+        if ($this->columns === null) {
             return $this->connection->getSchemaBuilder()->getColumns($table);
         }
-
-        $this->columns ??= $this->byTable(self::POSTGRES_COLUMNS);
 
         return $this->connection->getPostProcessor()->processColumns($this->columns[$this->connection->getTablePrefix().$table] ?? []);
     }
@@ -81,13 +123,47 @@ final class TableListing
      */
     public function foreignKeys(string $table): array
     {
-        if ($this->connection->getDriverName() !== 'pgsql') {
+        $this->foreignKeys ??= match ($this->connection->getDriverName()) {
+            'pgsql' => $this->byTable(self::POSTGRES_FOREIGN_KEYS),
+            'mysql', 'mariadb' => $this->byTable($this->mySqlForeignKeys()),
+            default => null,
+        };
+
+        if ($this->foreignKeys === null) {
             return $this->connection->getSchemaBuilder()->getForeignKeys($table);
         }
 
-        $this->foreignKeys ??= $this->byTable(self::POSTGRES_FOREIGN_KEYS);
-
         return $this->connection->getPostProcessor()->processForeignKeys($this->foreignKeys[$this->connection->getTablePrefix().$table] ?? []);
+    }
+
+    private function mySqlColumns(): string
+    {
+        $json = str_contains($this->grammar()->compileColumns(null, 'phema'), 'json_valid');
+
+        return sprintf(
+            self::MYSQL_COLUMNS,
+            $json ? 'if('.self::MARIADB_IS_JSON.", 'json', c.data_type)" : 'c.data_type',
+            $json ? 'if('.self::MARIADB_IS_JSON.", 'json', c.column_type)" : 'c.column_type',
+        );
+    }
+
+    /**
+     * Without the table in the join, as older releases have it, keys of one
+     * name in two tables are mixed up. That is kept, to report what they do.
+     */
+    private function mySqlForeignKeys(): string
+    {
+        $byTable = str_contains($this->grammar()->compileForeignKeys(null, 'phema'), 'rc.table_name');
+
+        return sprintf(self::MYSQL_FOREIGN_KEYS, $byTable ? 'and kc.table_name = rc.table_name and binary kc.table_name = binary rc.table_name' : '');
+    }
+
+    private function grammar(): Grammar
+    {
+        // The connection has none before it has built a schema builder.
+        $this->connection->getSchemaBuilder();
+
+        return $this->connection->getSchemaGrammar();
     }
 
     /**

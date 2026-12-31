@@ -14,7 +14,7 @@ use Phema\Tests\Support\TestDatabase;
  * The listing copies queries of Laravel's, so it has to report what Laravel
  * does. A Laravel release that reads differently fails here.
  */
-$plan = Engines::only('pgsql');
+$plan = Engines::only('pgsql', 'mysql', 'mariadb');
 
 if ($plan->run === []) {
     foreach ($plan->skip as $reason) {
@@ -88,59 +88,154 @@ foreach ($plan->run as $engine) {
     }
 }
 
-it('lists prefixed, quoted and composite PostgreSQL tables of the current schema only', function () {
-    $ddl = <<<'SQL'
-        create schema other;
-        create table other."p_Pairs" (elsewhere int primary key);
-        create table p_unrelated (id int);
-        create table "p_Pairs" ("A" int, "b c" int, "select" text default 'x', primary key ("A", "b c"));
-        create table p_folded (ID int, Name varchar(20) collate "C",
-            total int generated always as (ID * 2) stored, "say ""hi""" int,
-            constraint p_folded_pair foreign key (total, ID) references "p_Pairs" ("A", "b c"),
-            constraint "p_folded second" foreign key (ID, total) references "p_Pairs" ("A", "b c") on delete cascade,
-            constraint p_folded_other foreign key (ID) references other."p_Pairs" (elsewhere));
-        comment on column p_folded.name is 'a comment';
-        create table "p_ümlaut" (id serial primary key, again int references "p_ümlaut");
-        create table p_events (id int, at date) partition by range (at);
-        create table p_events_1 partition of p_events for values from ('2026-01-01') to ('2027-01-01');
-        create table p_bare ();
-        create table plain (id int);
-        SQL;
+foreach (array_intersect($plan->run, ['mysql', 'mariadb']) as $engine) {
+    it("lists prefixed, quoted and composite {$engine} tables", function () use ($engine) {
+        $ddl = <<<'SQL'
+            create table p_unrelated (id int);
+            create table `p_Pairs` (`A` int, `b c` int, `select` varchar(20) default 'x', primary key (`A`, `b c`));
+            create table p_folded (ID int, Name varchar(20) collate utf8mb4_bin comment 'a comment', j json,
+                base int, total int generated always as (base * 2) stored, v int as (base + 1) virtual, `say "hi"` int, other int,
+                constraint p_folded_pair foreign key (ID, other) references `p_Pairs` (`A`, `b c`),
+                constraint `p_folded second` foreign key (other, ID) references `p_Pairs` (`A`, `b c`) on update cascade);
+            create table `p_ümlaut` (id int auto_increment primary key, again int, foreign key (again) references `p_ümlaut` (id));
+            create table `p_back``tick` (`c``d` json, plain longtext);
+            create table plain (id int primary key);
+            SQL;
 
-    withListed('pgsql', $ddl, function (Connection $connection): void {
-        expect(expectListedAsLaravelDoes($connection))->toBe(7);
-    }, ['prefix' => 'p_', 'search_path' => 'public,other']);
-});
+        withListed($engine, $ddl, function (Connection $connection): void {
+            expect(expectListedAsLaravelDoes($connection))->toBe(5);
+        }, ['prefix' => 'p_']);
+    });
 
-it('sends as many queries for many PostgreSQL tables as for one, and none twice', function () {
-    $queries = function (int $tables): array {
-        $ddl = '';
+    it("cuts long {$engine} key lists where Laravel does", function () use ($engine) {
+        $columns = array_map(fn (int $i): string => str_pad("part_{$i}_", 60, 'x'), range(1, 16));
+        $list = implode(', ', $columns);
+        $ddl = 'create table parent ('.implode(' int, ', $columns)." int, primary key ({$list}));";
 
-        foreach (range(1, $tables) as $i) {
-            $ddl .= "create table t{$i} (id serial primary key, up int references t1, name varchar(20) default 'x');";
+        foreach (['first', 'second', 'third'] as $child) {
+            $ddl .= "create table {$child} (".implode(' int, ', $columns)." int, constraint {$child}_parent foreign key ({$list}) references parent ({$list}));";
         }
 
-        $sent = [];
+        withListed($engine, $ddl, function (Connection $connection): void {
+            foreach ([1048576, 100] as $length) {
+                $connection->statement("set session group_concat_max_len = {$length}");
 
-        withListed('pgsql', $ddl, function (Connection $connection, TestDatabase $database) use (&$sent): void {
-            config(['phema.schema_file' => $path = sys_get_temp_dir().'/phema-'.bin2hex(random_bytes(6)).'.php']);
-            $connection->enableQueryLog();
-
-            try {
-                expect(Artisan::call('phema:dump', ['--database' => $database->connection]))->toBe(0);
-                $sent = array_column($connection->getQueryLog(), 'query');
-            } finally {
-                @unlink($path);
+                expect(expectListedAsLaravelDoes($connection))->toBe(4)
+                    ->and(strlen(implode(',', (new TableListing($connection))->foreignKeys('third')[0]['columns'])))->toBeLessThanOrEqual($length);
             }
         });
+    });
+}
 
-        return $sent;
-    };
+if (in_array('pgsql', $plan->run, true)) {
+    it('lists prefixed, quoted and composite PostgreSQL tables of the current schema only', function () {
+        $ddl = <<<'SQL'
+            create schema other;
+            create table other."p_Pairs" (elsewhere int primary key);
+            create table p_unrelated (id int);
+            create table "p_Pairs" ("A" int, "b c" int, "select" text default 'x', primary key ("A", "b c"));
+            create table p_folded (ID int, Name varchar(20) collate "C",
+                total int generated always as (ID * 2) stored, "say ""hi""" int,
+                constraint p_folded_pair foreign key (total, ID) references "p_Pairs" ("A", "b c"),
+                constraint "p_folded second" foreign key (ID, total) references "p_Pairs" ("A", "b c") on delete cascade,
+                constraint p_folded_other foreign key (ID) references other."p_Pairs" (elsewhere));
+            comment on column p_folded.name is 'a comment';
+            create table "p_ümlaut" (id serial primary key, again int references "p_ümlaut");
+            create table p_events (id int, at date) partition by range (at);
+            create table p_events_1 partition of p_events for values from ('2026-01-01') to ('2027-01-01');
+            create table p_bare ();
+            create table plain (id int);
+            SQL;
 
-    $many = $queries(12);
-    // Each method of the inspector sets and restores the session, which costs the same whatever the size.
-    $catalog = array_filter($many, fn (string $query): bool => ! str_contains($query, 'set_config') && ! str_contains($query, 'current_setting('));
+        withListed('pgsql', $ddl, function (Connection $connection): void {
+            expect(expectListedAsLaravelDoes($connection))->toBe(7);
+        }, ['prefix' => 'p_', 'search_path' => 'public,other']);
+    });
+}
 
-    expect($many)->toHaveCount(count($queries(1)))
-        ->and(array_values(array_diff_key($catalog, array_unique($catalog))))->toBe([]);
-});
+/**
+ * Runs phema:dump into a file of its own.
+ *
+ * @return array{int, ?string} The exit code, and the file if one was written.
+ */
+function dumpListed(TestDatabase $database): array
+{
+    config(['phema.schema_file' => $path = sys_get_temp_dir().'/phema-'.bin2hex(random_bytes(6)).'.php']);
+
+    try {
+        $exit = Artisan::call('phema:dump', ['--database' => $database->connection]);
+
+        return [$exit, is_file($path) ? (string) file_get_contents($path) : null];
+    } finally {
+        @unlink($path);
+    }
+}
+
+/**
+ * What one dump of this many tables sends. SHOW CREATE TABLE goes past
+ * Laravel's query log, so the server is asked how many it got.
+ *
+ * @return array{list<string>, int} The logged queries, and the SHOW CREATE TABLE count.
+ */
+function dumpQueries(string $engine, int $tables): array
+{
+    $ddl = '';
+
+    foreach (range(1, $tables) as $i) {
+        $ddl .= $engine === 'pgsql'
+            ? "create table t{$i} (id serial primary key, up int references t1, name varchar(20) default 'x');"
+            : "create table t{$i} (id int auto_increment primary key, up int, name varchar(20) default 'x', foreign key (up) references t1 (id));";
+    }
+
+    $sent = [];
+    $definitions = 0;
+
+    withListed($engine, $ddl, function (Connection $connection, TestDatabase $database) use ($engine, &$sent, &$definitions): void {
+        $shown = fn (): int => $engine === 'pgsql'
+            ? 0
+            : (int) data_get($connection->selectOne("show session status like 'Com_show_create_table'"), 'Value');
+        $before = $shown();
+        $connection->enableQueryLog();
+
+        expect(dumpListed($database)[0])->toBe(0);
+
+        $sent = array_column($connection->getQueryLog(), 'query');
+        $definitions = $shown() - $before;
+    });
+
+    return [$sent, $definitions];
+}
+
+foreach ($plan->run as $engine) {
+    it("sends as many {$engine} queries for many tables as for one, and none twice", function () use ($engine) {
+        [$many, $definitions] = dumpQueries($engine, 12);
+        // Each method of the inspector sets and restores the session, which costs the same whatever the size.
+        $catalog = array_filter($many, fn (string $query): bool => preg_match('/^(set |select @@session|select set_config|select current_setting)/', $query) !== 1);
+
+        expect($many)->toHaveCount(count(dumpQueries($engine, 1)[0]))
+            ->and(array_values(array_diff_key($catalog, array_unique($catalog))))->toBe([])
+            ->and($definitions)->toBe($engine === 'pgsql' ? 0 : 12);
+    });
+
+    it("reads a {$engine} database anew for every dump", function () use ($engine) {
+        $key = $engine === 'pgsql' ? 'id serial primary key' : 'id int auto_increment primary key';
+
+        withListed($engine, "create table parent ({$key}); create table t (a int default 1, b int);", function (Connection $connection, TestDatabase $database): void {
+            [$exit, $first] = dumpListed($database);
+
+            // Everything a dump reads: tables, columns, defaults, indexes, keys, and what stops it.
+            Ddl::run($connection, 'alter table t alter a set default 2; alter table t add c varchar(10); '
+                .'create index t_b on t (b); alter table t add constraint t_parent foreign key (b) references parent (id); '
+                .'create table added (id int)');
+            [, $second] = dumpListed($database);
+            Ddl::run($connection, 'create view seen as select 1 as x');
+            [$third] = dumpListed($database);
+
+            expect($exit)->toBe(0)
+                ->and($first)->not->toContain('added', 't_b', 't_parent', "'c'")
+                ->and($second)->toContain('added', 't_b', 't_parent', "'c'")
+                ->and($second)->toMatch("/'a'[^;]*default\\('?2'?\\)/")
+                ->and($third)->toBe(1);
+        });
+    });
+}
