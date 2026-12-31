@@ -62,11 +62,17 @@ final class LoadBlueprint extends Blueprint
             $statements = $this->toSql();
             $keyed = null;
 
-            if ($this->creating() && in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $creates = $this->creating() && in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true);
+
+            if ($creates) {
                 [$statements, $keyed] = $this->inOneStatement($statements);
             }
 
             $inline = $this->send($statements, $keyed);
+
+            if ($creates) {
+                self::pending()->created($this->connection, $this->getTable());
+            }
 
             foreach ($this->foreignKeys as $foreign) {
                 self::pending()->keys[] = new PendingKey($this->connection, $this->getTable(), $foreign, $inline);
@@ -88,9 +94,9 @@ final class LoadBlueprint extends Blueprint
     private function inOneStatement(array $statements): array
     {
         /** @var list<string> $statements */
+        $separate = $statements;
         $add = "alter table {$this->grammar->wrapTable($this)} add ";
         $clauses = [];
-        $names = [];
         $covering = $this->primaryColumns();
 
         foreach ($this->commands as $command) {
@@ -116,16 +122,20 @@ final class LoadBlueprint extends Blueprint
 
             array_splice($statements, $position, 1);
             $clauses[] = substr($sql, strlen($add));
-            $names[] = $this->asString($command->get('index'));
 
             if ($kind === 'unique' || $kind === 'index') {
                 $covering[] = $this->plainColumns($command->get('columns'));
             }
         }
 
-        $primary = $this->primaryColumns() === [] ? [] : ['PRIMARY'];
-        self::pending()->indexes[$this->connection->getName() ?? ''][$this->getTable()] = [...$primary, ...$names];
         $statements[0] = $this->withClauses($statements[0], $clauses);
+
+        // Sent unprepared, a whole statement has to meet the rules for a ";",
+        // which the parts it is made of need not.
+        if (PdoParser::misreads($this->connection, $statements[0])) {
+            return [$separate, null];
+        }
+
         $keys = [];
 
         foreach ($this->foreignKeys as $foreign) {
@@ -140,15 +150,12 @@ final class LoadBlueprint extends Blueprint
                 throw new LogicException('Phema does not know how this Laravel version writes a foreign key.');
             }
 
-            // Sent unprepared, the whole create would have to meet the rules for a ";".
-            if (PdoParser::misreads($this->connection, $sql)) {
-                return [$statements, null];
-            }
-
             $keys[] = substr($sql, strlen($add));
         }
 
-        return [$statements, $keys === [] ? null : $this->withClauses($statements[0], $keys)];
+        $keyed = $keys === [] ? null : $this->withClauses($statements[0], $keys);
+
+        return [$statements, $keyed === null || PdoParser::misreads($this->connection, $keyed) ? null : $keyed];
     }
 
     /**
@@ -500,9 +507,11 @@ final class LoadBlueprint extends Blueprint
             }
         }
 
-        foreach ($pending->unchecked() as $connection) {
+        foreach ($pending->tables as [$connection, $tables]) {
+            $keys = array_values(array_filter($pending->keys, fn (PendingKey $key): bool => $key->connection->getName() === $connection->getName()));
+
             try {
-                $failures = (new MySqlKeyCheck($connection, $pending))->failures();
+                $failures = (new MySqlKeyCheck($connection, $keys, $tables))->failures();
             } catch (QueryException $exception) {
                 $failures = [$exception->getMessage()];
             }
