@@ -142,7 +142,10 @@ final readonly class Loader
             return;
         }
 
-        if (! is_string($connection->scalar('select current_schema()', [], false))) {
+        $schema = $connection->scalar('select current_schema()', [], false);
+
+        // PDO may be told to turn NULL into the empty string, which no schema is called.
+        if (! is_string($schema) || $schema === '') {
             throw LoadFailed::currentSchema();
         }
     }

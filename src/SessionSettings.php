@@ -6,14 +6,22 @@ namespace Phema;
 
 use Closure;
 use Illuminate\Database\Connection;
+use PDO;
 
 /**
  * A config, a role or a database can set a session up so that what is read or
- * loaded changes on the way. Reading and loading pin those settings, and then
- * give the connection back as it was, also after an error.
+ * loaded changes on the way, and so can PDO's own attributes. Reading and
+ * loading pin those settings, and then give the connection back as it was, also
+ * after an error.
  */
 final class SessionSettings
 {
+    /** PDO turns NULL and the empty string into each other, and renames columns, where told to. */
+    private const array PDO_ATTRIBUTES = [
+        PDO::ATTR_ORACLE_NULLS => PDO::NULL_NATURAL,
+        PDO::ATTR_CASE => PDO::CASE_NATURAL,
+    ];
+
     private const array MYSQL_VARIABLES = ['character_set_client', 'character_set_results', 'collation_connection'];
 
     /** The file is UTF-8, and Laravel only doubles the quotes in its strings, so a backslash has to be ordinary. */
@@ -40,11 +48,11 @@ final class SessionSettings
      */
     public static function reading(Connection $connection, Closure $work): mixed
     {
-        return match ($connection->getDriverName()) {
+        return self::fetching($connection, fn (): mixed => match ($connection->getDriverName()) {
             'mysql', 'mariadb' => self::utf8mb4($connection, $work),
             'pgsql' => self::postgres($connection, self::POSTGRES_READING, $work),
             default => $work(),
-        };
+        });
     }
 
     /**
@@ -56,9 +64,61 @@ final class SessionSettings
     public static function loading(Connection $connection, Closure $work): mixed
     {
         return match ($connection->getDriverName()) {
-            'pgsql' => self::postgres($connection, self::POSTGRES_LOADING, $work),
+            'pgsql' => self::fetching($connection, fn (): mixed => self::postgres($connection, self::POSTGRES_LOADING, $work)),
             default => self::reading($connection, $work),
         };
+    }
+
+    /**
+     * Rows as the server sends them. Only the write connection's PDO is set,
+     * which Phema reads through; a read connection answers it single values
+     * such as counts, which no attribute changes.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $work
+     * @return T
+     */
+    public static function fetching(Connection $connection, Closure $work): mixed
+    {
+        // A first query of Laravel's connects, or replaces a connection that was lost,
+        // with its usual errors. A new PDO has the config's attributes again.
+        if ($connection->getRawPdo() instanceof Closure || self::altered($connection->getPdo()) !== []) {
+            $connection->selectOne('select 1', [], false);
+        }
+
+        $pdo = $connection->getPdo();
+        $altered = self::altered($pdo);
+
+        try {
+            foreach (array_keys($altered) as $attribute) {
+                $pdo->setAttribute($attribute, self::PDO_ATTRIBUTES[$attribute]);
+            }
+
+            return $work();
+        } finally {
+            foreach ($altered as $attribute => $value) {
+                $pdo->setAttribute($attribute, $value);
+            }
+        }
+    }
+
+    /**
+     * @return array<int, mixed> The values the PDO has instead of the natural ones.
+     */
+    private static function altered(PDO $pdo): array
+    {
+        $altered = [];
+
+        foreach (self::PDO_ATTRIBUTES as $attribute => $natural) {
+            $value = $pdo->getAttribute($attribute);
+
+            if ($value !== $natural) {
+                $altered[$attribute] = $value;
+            }
+        }
+
+        return $altered;
     }
 
     /**
