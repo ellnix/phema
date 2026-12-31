@@ -631,6 +631,22 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
+    test("{$variant}: a good key of a table PHP would lowercase otherwise loads", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) {
+            inlineLoad($a, function (): void {
+                Schema::create('İçocuk', function (Blueprint $table): void {
+                    $table->id();
+                    $table->unsignedBigInteger('parent_id');
+                    $table->index('parent_id', 'by_parent');
+                    $table->foreign('parent_id', 'child_parent')->references('id')->on('parents');
+                });
+                inlineParents();
+            });
+
+            expect(inlineKeys($a))->toHaveCount(1);
+        });
+    });
+
     test("{$variant}: a failing table keeps its own error beside a waiting table without keys", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             expect(fn () => inlineLoad($a, function (): void {
