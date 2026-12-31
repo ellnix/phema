@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Load;
 
+use Closure;
 use Illuminate\Database\Connection;
 
 /**
@@ -14,13 +15,24 @@ final class PendingKeys
     /** @var list<PendingKey> In the order of the file, which is the order they are added in. */
     public array $keys = [];
 
-    /** @var array<string, array{Connection, list<string>}> Those made on MySQL and MariaDB, by connection. */
-    public array $tables = [];
+    /** @var array<string, array{Closure(string): string, array<string, true>}> Folding and the awaited tables, by connection. */
+    private array $awaited = [];
 
-    public function created(Connection $connection, string $table): void
+    /**
+     * Whether a key of a table that was there before the load names this one.
+     * Asked first before the load creates anything on the connection, so that
+     * none of its own keys count.
+     */
+    public function awaits(Connection $connection, string $table): bool
     {
         $name = (string) $connection->getName();
-        $this->tables[$name] ??= [$connection, []];
-        $this->tables[$name][1][] = $table;
+
+        if (! isset($this->awaited[$name])) {
+            $this->awaited[$name] = [MySqlKeyCheck::folder($connection), array_fill_keys(MySqlKeyCheck::targets($connection), true)];
+        }
+
+        [$fold, $tables] = $this->awaited[$name];
+
+        return isset($tables[$fold($connection->getTablePrefix().$table)]);
     }
 }

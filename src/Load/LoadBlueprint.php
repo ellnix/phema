@@ -64,15 +64,11 @@ final class LoadBlueprint extends Blueprint
 
             $creates = $this->creating() && in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true);
 
-            if ($creates) {
+            if ($creates && ! $this->needsItsOwnStatements()) {
                 [$statements, $keyed] = $this->inOneStatement($statements);
             }
 
             $inline = $this->send($statements, $keyed, $creates);
-
-            if ($creates) {
-                self::pending()->created($this->connection, $this->getTable());
-            }
 
             foreach ($this->foreignKeys as $foreign) {
                 self::pending()->keys[] = new PendingKey($this->connection, $this->getTable(), $foreign, $inline);
@@ -80,6 +76,29 @@ final class LoadBlueprint extends Blueprint
         } catch (Throwable $exception) {
             throw LoadFailed::forTable($this->table, $this->connection->getDriverName(), $exception);
         }
+    }
+
+    /**
+     * Where one statement would not end as several do, a table is built as
+     * before. MariaDB keeps "using hash" on InnoDB only until the next ALTER
+     * TABLE, and an index that stays a hash serves no foreign key. A key that
+     * an earlier table has waiting is one the server judges as the indexes
+     * arrive, with rules that are its own.
+     */
+    private function needsItsOwnStatements(): bool
+    {
+        // Asked for every table, so that the first answer comes before any is created.
+        $awaited = self::pending()->awaits($this->connection, $this->getTable());
+
+        foreach ($this->commands as $command) {
+            if (in_array($command->get('name'), ['primary', 'unique', 'index'], true)
+                && strcasecmp($this->asString($command->get('algorithm')), 'hash') === 0) {
+                return true;
+            }
+        }
+
+        // A table named with its database is not one that can be looked up here.
+        return $awaited || str_contains($this->getTable(), '.');
     }
 
     /**
@@ -180,7 +199,6 @@ final class LoadBlueprint extends Blueprint
     private function checkable(ForeignKeyDefinition $foreign): bool
     {
         return ! $this->temporary
-            && ! str_contains($this->getTable(), '.')
             && ! str_contains($this->asString($foreign->get('on')), '.');
     }
 
@@ -312,9 +330,7 @@ final class LoadBlueprint extends Blueprint
 
             foreach ($waiting as $key) {
                 // An engine without foreign keys kept none to drop.
-                $kept = array_column($this->connection->getSchemaBuilder()->getForeignKeys($key->table), 'name');
-
-                if (in_array($key->name(), $kept, true)) {
+                if (MySqlKeyCheck::keeps($key)) {
                     self::dropForeignKey($key);
                 }
 
@@ -545,11 +561,17 @@ final class LoadBlueprint extends Blueprint
             }
         }
 
-        foreach ($pending->tables as [$connection, $tables]) {
-            $keys = array_values(array_filter($pending->keys, fn (PendingKey $key): bool => $key->connection->getName() === $connection->getName()));
+        $inline = [];
 
+        foreach ($pending->keys as $key) {
+            if ($key->inline) {
+                $inline[$key->connection->getName()][] = $key;
+            }
+        }
+
+        foreach ($inline as $keys) {
             try {
-                $failures = (new MySqlKeyCheck($connection, $keys, $tables))->failures();
+                $failures = (new MySqlKeyCheck($keys[0]->connection, $keys))->failures();
             } catch (QueryException $exception) {
                 $failures = [$exception->getMessage()];
             }

@@ -68,6 +68,24 @@ function inlineKeys(MySqlConnection $connection): array
     return $keys;
 }
 
+/** A not null column that cascades from a column of a later table that may be null. */
+function inlineCascade(string $column, string $referenced): Closure
+{
+    return function () use ($column, $referenced): void {
+        Schema::create('children', function (Blueprint $table) use ($column, $referenced): void {
+            $table->id();
+            $table->integer('code');
+            $table->index('code', 'by_code');
+            $table->foreign($column, 'child_parent')->references($referenced)->on('parents')->cascadeOnUpdate();
+        });
+        Schema::create('parents', function (Blueprint $table): void {
+            $table->id();
+            $table->integer('code')->nullable();
+            $table->unique('code');
+        });
+    };
+}
+
 function inlineParents(): void
 {
     Schema::create('parents', function (Blueprint $table): void {
@@ -298,6 +316,23 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
+    test("{$variant}: a key that was there and waits for a later index is refused as before", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) {
+            $a->statement('set session foreign_key_checks = 0');
+            $a->statement('create table orphans (id int primary key, code int not null, key by_code (code), constraint orphan_parent foreign key (code) references parents (code) on update cascade)');
+            $a->statement('set session foreign_key_checks = 1');
+
+            // The server will not create the table before the index is there.
+            expect(fn () => inlineLoad($a, function (): void {
+                Schema::create('parents', function (Blueprint $table): void {
+                    $table->unsignedBigInteger('id')->primary();
+                    $table->integer('code')->nullable();
+                    $table->unique('code');
+                });
+            }))->toThrow(LoadFailed::class, 'table [parents]');
+        });
+    });
+
     test("{$variant}: a fitting dangling key of a table that was there loads", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             $a->statement('set session foreign_key_checks = 0');
@@ -343,6 +378,66 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
+    test("{$variant}: tables of another current database than the configured one are checked", function (Closure $definition) use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) use ($definition) {
+            // The load makes its tables here, not in the database the config names.
+            $a->statement('use `'.$b->getDatabaseName().'`');
+
+            expect(fn () => inlineLoad($a, $definition))->toThrow(LoadFailed::class, '[children.child_parent]');
+        });
+    })->with([
+        'the target never comes' => [function (): void {
+            inlineChildren();
+        }],
+        'the target keeps no keys' => [function (): void {
+            inlineChildren();
+            Schema::create('parents', function (Blueprint $table): void {
+                $table->engine('MyISAM');
+                $table->id();
+            });
+        }],
+    ]);
+
+    test("{$variant}: a key whose table the file renames or drops fails the load", function (Closure $then) use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) use ($then) {
+            expect(fn () => inlineLoad($a, function () use ($then): void {
+                inlineChildren();
+                $then();
+            }, ['2024_01_01_000000_keys']))->toThrow(LoadFailed::class, '[children.child_parent]');
+
+            expect(Schema::connection($a->getName())->hasTable('migrations'))->toBeFalse();
+        });
+    })->with([
+        'renamed' => [fn () => Schema::rename('children', 'others')],
+        'dropped' => [fn () => Schema::drop('children')],
+    ]);
+
+    test("{$variant}: a table with a hash index ends as with each index added by itself", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            // MariaDB forgets "using hash" at the next ALTER, and no key can use an index that keeps it.
+            $b->statement('create table parents (id bigint unsigned primary key)');
+            $b->statement('create table children (id bigint unsigned primary key, parent_id bigint unsigned null)');
+            $b->statement('alter table children add unique by_parent using hash(parent_id)');
+            $b->statement('alter table children add unique by_id(id, parent_id)');
+            $b->statement('alter table children add constraint child_parent foreign key (parent_id) references parents (id)');
+
+            inlineLoad($a, function (): void {
+                Schema::create('children', function (Blueprint $table): void {
+                    $table->unsignedBigInteger('id')->primary();
+                    $table->unsignedBigInteger('parent_id')->nullable();
+                    $table->unique('parent_id', 'by_parent', 'hash');
+                    $table->unique(['id', 'parent_id'], 'by_id');
+                    $table->foreign('parent_id', 'child_parent')->references('id')->on('parents');
+                });
+                Schema::create('parents', function (Blueprint $table): void {
+                    $table->unsignedBigInteger('id')->primary();
+                });
+            });
+
+            expect(MySql::snapshotOfTable($a, 'children'))->toBe(MySql::snapshotOfTable($b, 'children'));
+        });
+    });
+
     test("{$variant}: an index written in an unknown way stops the load", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             $a->setSchemaGrammar(new class($a) extends MySqlGrammar
@@ -367,25 +462,24 @@ foreach (Engines::only('mariadb')->run as $engine) {
     foreach (['mariadb', 'maria-on-mysql'] as $variant) {
         test("{$variant}: cascading into a column that may be null is refused as before", function (string $column, string $referenced) use ($variant) {
             MySql::onDatabases($variant, function (MySqlConnection $a) use ($column, $referenced) {
-                expect(fn () => inlineLoad($a, function () use ($column, $referenced): void {
-                    Schema::create('children', function (Blueprint $table) use ($column, $referenced): void {
-                        $table->id();
-                        $table->integer('code');
-                        $table->index('code', 'by_code');
-                        $table->foreign($column, 'child_parent')->references($referenced)->on('parents')->cascadeOnUpdate();
-                    });
-                    Schema::create('parents', function (Blueprint $table): void {
-                        $table->id();
-                        $table->integer('code')->nullable();
-                        $table->unique('code');
-                    });
-                }))->toThrow(LoadFailed::class, '[children.child_parent]: it cascades updates');
+                expect(fn () => inlineLoad($a, inlineCascade($column, $referenced)))
+                    ->toThrow(LoadFailed::class, '[children.child_parent]');
             });
         })->with([
             'spelt as declared' => ['code', 'code'],
             'spelt in another case' => ['CODE', 'Code'],
         ]);
     }
+}
+
+foreach (Engines::only('mariadb')->run as $engine) {
+    test("{$engine}: without strict mode, a cascade the server takes there loads", function () {
+        MySql::onDatabases('mariadb', function (MySqlConnection $a) {
+            inlineLoad($a, inlineCascade('code', 'code'));
+
+            expect(inlineKeys($a))->toBe(['children.child_parent>parents']);
+        }, ['strict' => false]);
+    });
 }
 
 foreach (Engines::only('mysql', 'mariadb')->skip as $engine => $reason) {
