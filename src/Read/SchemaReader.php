@@ -13,6 +13,7 @@ use Phema\Model\Index;
 use Phema\Model\Problem;
 use Phema\Model\Table;
 use Phema\PdoParser;
+use Phema\ServerNames;
 use Phema\SessionSettings;
 use RuntimeException;
 use UnexpectedValueException;
@@ -26,16 +27,18 @@ final class SchemaReader
     /**
      * @param  string  $migrationsTable  As configured in "database.migrations", without the connection prefix.
      */
-    public function read(Connection $connection, Inspector $inspector, string $migrationsTable): Database
+    public function read(Connection $connection, Inspector $inspector, string $migrationsTable, ?ServerNames $names = null): Database
     {
         if (PdoParser::misreadsPrefix($connection)) {
             throw new RuntimeException('Before PHP 8.4, PDO rewrites a "?" or ":" in the table prefix, which could read another table.');
         }
 
-        return SessionSettings::reading($connection, fn (): Database => $this->readDatabase($connection, $inspector, $migrationsTable));
+        $names ??= new ServerNames($connection);
+
+        return SessionSettings::reading($connection, fn (): Database => $this->readDatabase($connection, $inspector, $migrationsTable, $names));
     }
 
-    private function readDatabase(Connection $connection, Inspector $inspector, string $migrationsTable): Database
+    private function readDatabase(Connection $connection, Inspector $inspector, string $migrationsTable, ServerNames $names): Database
     {
         $schema = $connection->getSchemaBuilder();
         [$current, $others] = $this->schemas($connection);
@@ -51,15 +54,15 @@ final class SchemaReader
                 continue;
             }
 
-            if (! str_starts_with($table['name'], $prefix)) {
+            $name = $names->unprefixed($table['name'], $prefix);
+
+            if ($name === null) {
                 $unprefixed++;
 
                 continue;
             }
 
-            $name = substr($table['name'], strlen($prefix));
-
-            if ($name === $migrationsTable || "{$current}.{$name}" === $migrationsTable) {
+            if ($names->same($name, $migrationsTable) || $names->same("{$current}.{$name}", $migrationsTable)) {
                 $migrationsName = $name;
             } else {
                 $listed[$name] = $table;
@@ -81,7 +84,7 @@ final class SchemaReader
         $foreignKeyFacts = $inspector->foreignKeyFacts($connection);
         $tableFacts = $inspector->tableFacts($connection);
         $tables = [];
-        $listing = new TableListing($connection);
+        $listing = new TableListing($connection, $names);
 
         $columns = [];
         $keyNames = [];
@@ -104,7 +107,7 @@ final class SchemaReader
             if (isset($columns[$name])) {
                 $reported = $this->reportedKeys($connection, $listing, $name, $columns);
                 $keyNames[$name] = array_column($reported, 'name');
-                $foreignKeys = $this->foreignKeys($connection, $name, (string) $table['schema'], $reported, $indexes, $foreignKeyFacts[$name] ?? [], $problems);
+                $foreignKeys = $this->foreignKeys($names, $name, (string) $table['schema'], $reported, $indexes, $foreignKeyFacts[$name] ?? [], $problems);
             }
 
             $facts = $tableFacts[$name] ?? [];
@@ -341,21 +344,21 @@ final class SchemaReader
      * @param  list<Problem>  $problems
      * @return list<ForeignKey>
      */
-    private function foreignKeys(Connection $connection, string $table, string $current, array $keys, array $indexes, array $facts, array &$problems): array
+    private function foreignKeys(ServerNames $names, string $table, string $current, array $keys, array $indexes, array $facts, array &$problems): array
     {
-        $prefix = $connection->getTablePrefix();
+        $prefix = $names->connection->getTablePrefix();
         $foreignKeys = [];
         $reported = [];
 
         foreach ($keys as $key) {
             $name = $key['name'];
             $references = $key['foreign_columns'];
-            $target = substr($key['foreign_table'], strlen($prefix));
+            $target = $names->unprefixed($key['foreign_table'], $prefix);
             $reason = null;
 
             if ($key['foreign_schema'] !== $current) {
                 $reason = 'references a table in another schema';
-            } elseif (! str_starts_with($key['foreign_table'], $prefix)) {
+            } elseif ($target === null) {
                 $reason = 'references a table without the connection prefix';
             } elseif (in_array('', $references, true)) {
                 // SQLite's "references users", which means the primary key.
@@ -366,7 +369,7 @@ final class SchemaReader
                 }
             }
 
-            if ($reason !== null) {
+            if ($reason !== null || $target === null) {
                 // The qualified target keeps these apart from the keys that stay in the model.
                 // As declared: a key that names no columns has none here either.
                 $columns = implode(',', $key['foreign_columns']);

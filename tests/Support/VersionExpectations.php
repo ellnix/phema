@@ -26,12 +26,22 @@ final readonly class VersionExpectations
             'PHEMA_EXPECTED_MYSQL' => getenv('PHEMA_EXPECTED_MYSQL'),
             'PHEMA_EXPECTED_MARIADB' => getenv('PHEMA_EXPECTED_MARIADB'),
             'PHEMA_EXPECTED_PGSQL' => getenv('PHEMA_EXPECTED_PGSQL'),
+            'PHEMA_EXPECTED_LOWER_CASE_TABLE_NAMES' => getenv('PHEMA_EXPECTED_LOWER_CASE_TABLE_NAMES'),
         ]);
     }
 
     public function laravelMajor(): ?string
     {
         return $this->value(['PHEMA_EXPECTED_LARAVEL'], $this->ci());
+    }
+
+    /**
+     * Set where a job depends on the setting, so that it cannot pass on a server
+     * that was started without it.
+     */
+    public function lowerCaseTableNames(): ?string
+    {
+        return $this->value(['PHEMA_EXPECTED_LOWER_CASE_TABLE_NAMES'], false);
     }
 
     public function serverVersion(string $engine): ?string

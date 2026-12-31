@@ -16,6 +16,7 @@ use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
 use Phema\Read\ExtensionTables;
+use Phema\ServerNames;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
@@ -174,7 +175,8 @@ final readonly class SchemaLoad
         $connection->useWriteConnectionWhenReading();
 
         try {
-            $beforeTables = $this->guard($connection, $ignoreTables, $override, $components);
+            $names = new ServerNames($connection);
+            $beforeTables = $this->guard($names, $ignoreTables, $override, $components);
             $beforeRan = $this->ran($connection);
 
             $this->loader->load($connection, $schema);
@@ -186,7 +188,7 @@ final readonly class SchemaLoad
             return false;
         }
 
-        $created = count(array_diff($this->loadedTables($connection), $beforeTables));
+        $created = count(array_diff($this->loadedTables($names), $beforeTables));
         $recorded = count(array_diff($this->ran($connection), $beforeRan));
 
         $components->info(sprintf(
@@ -216,13 +218,14 @@ final readonly class SchemaLoad
     /**
      * @return list<string>
      */
-    private function guard(Connection $connection, bool $ignoreTables, string $override, Factory $components): array
+    private function guard(ServerNames $names, bool $ignoreTables, string $override, Factory $components): array
     {
+        $connection = $names->connection;
         $tables = $this->tables($connection);
-        $names = array_column($tables, 'schema_qualified_name');
+        $present = array_column($tables, 'schema_qualified_name');
 
         if (! $ignoreTables && $tables !== []) {
-            throw new DatabaseNotEmpty($names, $override);
+            throw new DatabaseNotEmpty($present, $override);
         }
 
         $prefix = $connection->getTablePrefix();
@@ -230,7 +233,7 @@ final readonly class SchemaLoad
         if ($prefix !== '') {
             $unprefixed = array_filter(
                 $tables,
-                static fn (array $table): bool => ! str_starts_with($table['name'], $prefix),
+                static fn (array $table): bool => $names->unprefixed($table['name'], $prefix) === null,
             );
             $count = count($unprefixed);
 
@@ -240,7 +243,7 @@ final readonly class SchemaLoad
             }
         }
 
-        return $names;
+        return $present;
     }
 
     /**
@@ -248,8 +251,9 @@ final readonly class SchemaLoad
      *
      * @return list<string>
      */
-    private function loadedTables(Connection $connection): array
+    private function loadedTables(ServerNames $names): array
     {
+        $connection = $names->connection;
         $configured = config('database.migrations');
         $configured = is_array($configured) ? ($configured['table'] ?? null) : $configured;
         $parts = explode('.', is_string($configured) ? $configured : 'migrations');
@@ -258,7 +262,8 @@ final readonly class SchemaLoad
 
         return array_column(array_filter(
             $this->tables($connection),
-            static fn (array $table): bool => $table['name'] !== $name || ($schema !== null && $table['schema'] !== $schema),
+            static fn (array $table): bool => ! $names->same($table['name'], $name)
+                || ($schema !== null && ! $names->same((string) $table['schema'], $schema)),
         ), 'schema_qualified_name');
     }
 
