@@ -259,6 +259,7 @@ A `*` matches any text. You rarely have to work a key out: when a dump fails, it
 
 Other kinds follow the same pattern, such as `check`, `option`, `partition`, `function`, `procedure`, `sequence`, `type` and `event`.
 
+- Names match with their case. On a MySQL or MariaDB server that ignores case in table names (`lower_case_table_names`), case makes no difference.
 - Only the named part is left out. Ignoring `partition:events` keeps `events` as an ordinary table. A partitioned table on PostgreSQL has one table for each partition, so to leave all of it out use `table:events*`. That also matches a table such as `events_archive`. On PostgreSQL each partition needs its own key too, such as `partition:events_2024`, and becomes an ordinary table.
 - After a load, whatever was left out does not exist, and the migration that created it counts as run. You have to create it yourself. The same goes for tables a migration creates on another connection.
 - A primary key is named by its table alone, and `index:` patterns never match it.

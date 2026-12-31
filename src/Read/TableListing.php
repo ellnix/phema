@@ -6,6 +6,7 @@ namespace Phema\Read;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Grammars\Grammar;
+use Phema\ServerNames;
 use UnexpectedValueException;
 
 /**
@@ -95,13 +96,18 @@ final class TableListing
         from pragma_foreign_key_list(?, 'main') order by id, seq
         SQL;
 
-    /** @var ?array<array-key, list<array<string, mixed>>> By the table's name in the database. */
+    /** @var ?array<array-key, list<array<string, mixed>>> By the table's name, folded as the server does. */
     private ?array $columns = null;
 
-    /** @var ?array<array-key, list<array{row: array<string, mixed>, columns: list<string>, foreign_columns: list<string>}>> By the table's name in the database. */
+    /** @var ?array<array-key, list<array{row: array<string, mixed>, columns: list<string>, foreign_columns: list<string>}>> By the table's name, folded as the server does. */
     private ?array $foreignKeys = null;
 
-    public function __construct(private readonly Connection $connection) {}
+    private readonly ServerNames $names;
+
+    public function __construct(private readonly Connection $connection, ?ServerNames $names = null)
+    {
+        $this->names = $names ?? new ServerNames($connection);
+    }
 
     /**
      * @param  string  $table  Without the connection prefix.
@@ -119,7 +125,7 @@ final class TableListing
             return $this->connection->getSchemaBuilder()->getColumns($table);
         }
 
-        return $this->connection->getPostProcessor()->processColumns($this->columns[$this->connection->getTablePrefix().$table] ?? []);
+        return $this->connection->getPostProcessor()->processColumns($this->columns[$this->key($table)] ?? []);
     }
 
     /**
@@ -128,7 +134,6 @@ final class TableListing
      */
     public function foreignKeys(string $table): array
     {
-        $name = $this->connection->getTablePrefix().$table;
         $driver = $this->connection->getDriverName();
 
         $this->foreignKeys ??= match ($driver) {
@@ -138,11 +143,11 @@ final class TableListing
         };
 
         if ($driver === 'sqlite') {
-            $keys = $this->sqliteKeys($name);
+            $keys = $this->sqliteKeys($this->connection->getTablePrefix().$table);
         } elseif ($this->foreignKeys === null) {
             return $this->connection->getSchemaBuilder()->getForeignKeys($table);
         } else {
-            $keys = $this->foreignKeys[$name] ?? [];
+            $keys = $this->foreignKeys[$this->key($table)] ?? [];
         }
 
         // The processor gets no lists to split: the names replace what it makes of them.
@@ -151,6 +156,16 @@ final class TableListing
             $this->connection->getPostProcessor()->processForeignKeys(array_column($keys, 'row')),
             $keys,
         );
+    }
+
+    /**
+     * The server need not spell the prefix as the config does.
+     *
+     * @param  string  $table  Without the connection prefix.
+     */
+    private function key(string $table): string
+    {
+        return $this->names->fold($this->connection->getTablePrefix().$table);
     }
 
     /**
@@ -272,7 +287,7 @@ final class TableListing
 
         foreach ($this->connection->selectFromWriteConnection($query) as $row) {
             $attributes = $this->attributes($row);
-            $tables[$this->text($attributes, 'phema_table')][] = $attributes;
+            $tables[$this->names->fold($this->text($attributes, 'phema_table'))][] = $attributes;
         }
 
         return $tables;

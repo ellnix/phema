@@ -406,7 +406,7 @@ final class LoadBlueprint extends Blueprint
         try {
             $this->execute($sql);
         } catch (QueryException $exception) {
-            $fold = MySqlKeyCheck::folder($this->connection);
+            $fold = self::pending()->names($this->connection)->fold(...);
             $waiting = array_filter(self::pending()->keys, fn (PendingKey $key): bool => $key->inline
                 && $key->connection->getName() === $this->connection->getName()
                 && $fold($key->target()) === $fold($this->getTable()));
@@ -659,7 +659,7 @@ final class LoadBlueprint extends Blueprint
 
         foreach ($inline as $keys) {
             try {
-                $failures = (new MySqlKeyCheck($keys[0]->connection, $keys))->failures();
+                $failures = (new MySqlKeyCheck($pending->names($keys[0]->connection), $keys))->failures();
             } catch (QueryException $exception) {
                 $failures = [$exception->getMessage()];
             }
