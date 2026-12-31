@@ -16,6 +16,7 @@ use Phema\Model\Problem;
 use Phema\SessionSettings;
 use RuntimeException;
 use UnexpectedValueException;
+use WeakMap;
 
 /**
  * Reads MySQL and MariaDB catalogs. What a server reports depends on the server,
@@ -38,6 +39,23 @@ final class MySqlInspector implements Inspector
     private const array ENGINES = ['innodb', 'myisam', 'memory', 'csv', 'archive', 'blackhole', 'aria'];
 
     private const string QUOTED = "/^'(?:[^'\\\\]|''|\\\\.)*'$/s";
+
+    /**
+     * What has been read, by connection and query: the public methods need much
+     * of the same, and each query is a round trip.
+     *
+     * @var WeakMap<Connection, array<string, list<Row>>>
+     */
+    private WeakMap $read;
+
+    /** @var WeakMap<Connection, array<string, MySqlDefinition>> By table name without the prefix. */
+    private WeakMap $definitions;
+
+    public function __construct()
+    {
+        $this->read = new WeakMap;
+        $this->definitions = new WeakMap;
+    }
 
     public function indexes(Connection $connection): array
     {
@@ -465,7 +483,8 @@ final class MySqlInspector implements Inspector
         $connection->statement("set session {$variable} = on");
 
         try {
-            $all = $this->columns($connection, $tables);
+            // The same queries answer differently now, so nothing remembered may be used.
+            $all = (new self)->columns($connection, $tables);
         } finally {
             $connection->statement("set session {$variable} = off");
         }
@@ -1211,9 +1230,15 @@ final class MySqlInspector implements Inspector
 
     private function definition(MySqlConnection $connection, string $table): MySqlDefinition
     {
-        $row = $this->selectNaming($connection, "show create table {$this->qualified($connection, $table)}");
+        $definitions = $this->definitions[$connection] ?? [];
 
-        return new MySqlDefinition($this->text($row, 'create table'));
+        if (! isset($definitions[$table])) {
+            $row = $this->selectNaming($connection, "show create table {$this->qualified($connection, $table)}");
+            $definitions[$table] = new MySqlDefinition($this->text($row, 'create table'));
+            $this->definitions[$connection] = $definitions;
+        }
+
+        return $definitions[$table];
     }
 
     private function qualified(MySqlConnection $connection, string $table): string
@@ -1357,7 +1382,7 @@ final class MySqlInspector implements Inspector
         }
 
         return SessionSettings::reading($connection, function () use ($connection, $read): mixed {
-            $mode = $this->text($this->select($connection, 'select @@session.sql_mode as mode', scoped: false)[0], 'mode');
+            $mode = $this->text($this->fetch($connection, 'select @@session.sql_mode as mode')[0], 'mode');
             $connection->statement("set session sql_mode = ''");
 
             try {
@@ -1410,6 +1435,8 @@ final class MySqlInspector implements Inspector
     }
 
     /**
+     * A query is sent once.
+     *
      * @param  list<string>  $bindings  After the schema, which comes first when scoped.
      * @return list<Row> With lower-case keys.
      */
@@ -1419,6 +1446,23 @@ final class MySqlInspector implements Inspector
             array_unshift($bindings, $this->schema($connection));
         }
 
+        $key = implode("\0", [$sql, ...$bindings]);
+        $read = $this->read[$connection] ?? [];
+
+        if (! isset($read[$key])) {
+            $read[$key] = $this->fetch($connection, $sql, $bindings);
+            $this->read[$connection] = $read;
+        }
+
+        return $read[$key];
+    }
+
+    /**
+     * @param  list<string>  $bindings
+     * @return list<Row> With lower-case keys.
+     */
+    private function fetch(MySqlConnection $connection, string $sql, array $bindings = []): array
+    {
         $rows = [];
 
         foreach ($connection->selectFromWriteConnection($sql, $bindings) as $row) {
