@@ -496,3 +496,53 @@ foreach (Engines::only('pgsql')->run as $engine) {
         'views' => ['pg_buffercache', '--drop-views'],
     ]);
 }
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    // Without it the trait takes the setting for off.
+    test('Laravel still has the property that says where a connection reads from', function () use ($engine) {
+        expect(property_exists(Connection::class, 'readOnWriteConnection'))->toBeTrue($engine);
+    });
+
+    test('a connection that cannot be used fails the preparation in Phema\'s words', function (Closure $arrange) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($arrange): void {
+            $name = $arrange($app);
+
+            expect(fn () => app(PrepareTestDatabase::class)->from(['--database' => $name]))
+                ->toThrow(RuntimeException::class, 'Phema could not prepare the test database');
+        });
+    })->with([
+        'an unknown name' => [fn (SetupApp $app): string => 'nowhere'],
+        'a missing SQLite file that is read from where it is written' => [function (SetupApp $app): string {
+            $database = $app->database();
+            config(["database.connections.{$database->connection}.database" => '/nowhere/database.sqlite']);
+            DB::purge($database->connection);
+            DB::connection($database->connection)->useWriteConnectionWhenReading();
+
+            return $database->connection;
+        }],
+    ]);
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('a transaction the caller has open does not leave the reads on the write server', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database('a');
+            $replica = $app->database('b');
+            $connection = "database.connections.{$database->connection}";
+            config([
+                "{$connection}.read" => ['database' => $replica->name],
+                "{$connection}.write" => ['database' => $database->name],
+            ]);
+            DB::purge($database->connection);
+            DB::connection($database->connection)->beginTransaction();
+
+            app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
+
+            while (DB::connection($database->connection)->transactionLevel() > 0) {
+                DB::connection($database->connection)->rollBack();
+            }
+
+            expect(DB::connection($database->connection)->scalar('select current_database()'))->toBe($replica->name);
+        });
+    });
+}

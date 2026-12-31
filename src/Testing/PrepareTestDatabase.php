@@ -109,7 +109,7 @@ final readonly class PrepareTestDatabase
             $target = WipeTarget::of($this->app->make(DatabaseManager::class), $name);
             $found = array_filter($target->contents($views, $types, $this->app->make(ExtensionTables::class)));
         } catch (Throwable $error) {
-            throw new RuntimeException("Phema could not prepare the test database: {$error->getMessage()}", previous: $error);
+            throw $this->failed($error);
         }
 
         if ($found === []) {
@@ -143,7 +143,12 @@ final readonly class PrepareTestDatabase
     {
         $load = $this->app->make(SchemaLoad::class);
         $name = $load->connectionName($connection);
-        $before = $this->readsFromWriteServer($load->connection($name));
+
+        try {
+            $before = $this->readsFromWriteServer($load->connection($name));
+        } catch (Throwable $error) {
+            throw $this->failed($error);
+        }
 
         try {
             $work();
@@ -154,34 +159,23 @@ final readonly class PrepareTestDatabase
 
     /**
      * Whether useWriteConnectionWhenReading() is on. Laravel has no getter for
-     * it, so this sees whether a read would ask for the read connection, with a
-     * stand-in there that connects to nothing.
+     * it. A release that renames the property would be taken for "off", which
+     * is how a connection starts out.
      */
     private function readsFromWriteServer(Connection $connection): bool
     {
-        $read = $connection->getRawReadPdo();
-        $modified = $connection->hasModifiedRecords();
-        $asked = new class
-        {
-            public bool $forReadServer = false;
-        };
+        $read = Closure::bind(
+            static fn (Connection $connection): bool => (get_object_vars($connection)['readOnWriteConnection'] ?? false) === true,
+            null,
+            Connection::class,
+        );
 
-        // With "sticky", changed records would send the read to the write server too.
-        $connection->setRecordModificationState(false);
-        $connection->setReadPdo(function () use ($asked): null {
-            $asked->forReadServer = true;
+        return $read($connection);
+    }
 
-            return null;
-        });
-
-        try {
-            $connection->getReadPdo();
-        } finally {
-            $connection->setReadPdo($read);
-            $connection->setRecordModificationState($modified);
-        }
-
-        return ! $asked->forReadServer;
+    private function failed(Throwable $error): RuntimeException
+    {
+        return new RuntimeException("Phema could not prepare the test database: {$error->getMessage()}", previous: $error);
     }
 
     /**
