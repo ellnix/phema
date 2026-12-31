@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Load;
 
+use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
 use LogicException;
@@ -89,7 +90,7 @@ final readonly class MySqlKeyCheck
 
         $nullable = [];
 
-        foreach ($maria ? $this->cascadingFromNotNullToNullable($database) : [] as $id) {
+        foreach ($maria ? $this->cascadingFromNotNullToNullable($database, $fold) : [] as $id) {
             $nullable[$fold($id)] = true;
         }
 
@@ -191,9 +192,10 @@ final readonly class MySqlKeyCheck
      * from one that may, but takes it in a create statement with the checks off
      * and lists it like any other. MySQL adds it either way.
      *
+     * @param  Closure(string): string  $fold
      * @return list<string> Those keys into this database, as "database.table.name".
      */
-    private function cascadingFromNotNullToNullable(string $database): array
+    private function cascadingFromNotNullToNullable(string $database, Closure $fold): array
     {
         $rows = $this->rows(
             'select k.table_schema as s, k.table_name as t, k.constraint_name as n, k.column_name as c, '
@@ -213,14 +215,17 @@ final readonly class MySqlKeyCheck
         $places = implode(', ', array_fill(0, count($schemas), '?'));
         $nullable = [];
 
+        // Column names are compared without case on every server.
+        $at = fn (?string $schema, ?string $table, ?string $column): string => $fold("{$schema}.{$table}.").mb_strtolower((string) $column);
+
         foreach ($this->rows("select table_schema as s, table_name as t, column_name as c, is_nullable as n from information_schema.columns where table_schema in ({$places})", $schemas) as $column) {
-            $nullable["{$column['s']}.{$column['t']}.{$column['c']}"] = $column['n'] === 'YES';
+            $nullable[$at($column['s'], $column['t'], $column['c'])] = $column['n'] === 'YES';
         }
 
         $keys = [];
 
         foreach ($rows as $row) {
-            if (! ($nullable["{$row['s']}.{$row['t']}.{$row['c']}"] ?? true) && ($nullable["{$database}.{$row['rt']}.{$row['rc']}"] ?? false)) {
+            if (! ($nullable[$at($row['s'], $row['t'], $row['c'])] ?? true) && ($nullable[$at($database, $row['rt'], $row['rc'])] ?? false)) {
                 $keys[] = "{$row['s']}.{$row['t']}.{$row['n']}";
             }
         }

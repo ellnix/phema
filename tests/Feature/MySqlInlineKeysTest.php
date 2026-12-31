@@ -365,14 +365,14 @@ foreach (MySql::variants() as $variant) {
 
 foreach (Engines::only('mariadb')->run as $engine) {
     foreach (['mariadb', 'maria-on-mysql'] as $variant) {
-        test("{$variant}: cascading into a column that may be null is refused as before", function () use ($variant) {
-            MySql::onDatabases($variant, function (MySqlConnection $a) {
-                expect(fn () => inlineLoad($a, function (): void {
-                    Schema::create('children', function (Blueprint $table): void {
+        test("{$variant}: cascading into a column that may be null is refused as before", function (string $column, string $referenced) use ($variant) {
+            MySql::onDatabases($variant, function (MySqlConnection $a) use ($column, $referenced) {
+                expect(fn () => inlineLoad($a, function () use ($column, $referenced): void {
+                    Schema::create('children', function (Blueprint $table) use ($column, $referenced): void {
                         $table->id();
                         $table->integer('code');
                         $table->index('code', 'by_code');
-                        $table->foreign('code', 'child_parent')->references('code')->on('parents')->cascadeOnUpdate();
+                        $table->foreign($column, 'child_parent')->references($referenced)->on('parents')->cascadeOnUpdate();
                     });
                     Schema::create('parents', function (Blueprint $table): void {
                         $table->id();
@@ -381,7 +381,10 @@ foreach (Engines::only('mariadb')->run as $engine) {
                     });
                 }))->toThrow(LoadFailed::class, '[children.child_parent]: it cascades updates');
             });
-        });
+        })->with([
+            'spelt as declared' => ['code', 'code'],
+            'spelt in another case' => ['CODE', 'Code'],
+        ]);
     }
 }
 
