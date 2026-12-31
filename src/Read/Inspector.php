@@ -23,6 +23,8 @@ use Phema\Model\Problem;
  * - objects owned by an extension are left out;
  * - a failed catalog query throws, and is never taken to mean "not present".
  *
+ * An instance serves one dump: it may remember what it has read.
+ *
  * The three *Facts() methods correct what Laravel reports, all by one rule: a
  * key that is present replaces Laravel's value, also when it is null, and an
  * absent key leaves it alone. A value is in the form its model documents.

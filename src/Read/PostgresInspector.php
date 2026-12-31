@@ -10,6 +10,7 @@ use Phema\Model\Index;
 use Phema\Model\Problem;
 use Phema\SessionSettings;
 use RuntimeException;
+use WeakMap;
 
 /**
  * Reads the PostgreSQL catalogs for one schema, the server's current_schema().
@@ -88,6 +89,19 @@ final class PostgresInspector implements Inspector
         'statistics' => ['statistics', 'extended statistics are not supported'],
         'publication' => ['publication', 'publishes every table of the schema'],
     ];
+
+    /**
+     * What has been read, by connection and query: the public methods need
+     * much of the same, and each query is a round trip.
+     *
+     * @var WeakMap<Connection, array<string, list<mixed>>>
+     */
+    private WeakMap $read;
+
+    public function __construct()
+    {
+        $this->read = new WeakMap;
+    }
 
     public function indexes(Connection $connection): array
     {
@@ -1100,7 +1114,7 @@ final class PostgresInspector implements Inspector
     {
         return SessionSettings::reading($connection, function () use ($connection, $read): mixed {
             // Without a current schema every query would quietly find nothing.
-            if ($connection->scalar('select current_schema()', [], false) === null) {
+            if ($this->select($connection, 'select current_schema() as name where current_schema() is not null') === []) {
                 throw new RuntimeException('PostgreSQL has no current schema; check the search_path of the connection.');
             }
 
@@ -1110,15 +1124,21 @@ final class PostgresInspector implements Inspector
 
     /**
      * Rows travel as JSON, which keeps numbers and booleans whatever the
-     * connection's PDO options say.
+     * connection's PDO options say. A query is sent once.
      *
      * @return list<mixed>
      */
     private function select(Connection $connection, string $sql): array
     {
-        /** @var list<object{result: string}> $rows */
-        $rows = $connection->selectFromWriteConnection("select to_jsonb(q)::text as result from ({$sql}) q");
+        $read = $this->read[$connection] ?? [];
 
-        return array_map(fn (object $row): mixed => json_decode($row->result, flags: JSON_THROW_ON_ERROR), $rows);
+        if (! isset($read[$sql])) {
+            /** @var list<object{result: string}> $rows */
+            $rows = $connection->selectFromWriteConnection("select to_jsonb(q)::text as result from ({$sql}) q");
+            $read[$sql] = array_map(fn (object $row): mixed => json_decode($row->result, flags: JSON_THROW_ON_ERROR), $rows);
+            $this->read[$connection] = $read;
+        }
+
+        return $read[$sql];
     }
 }
