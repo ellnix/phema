@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Application;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\TestDatabase;
@@ -106,6 +107,12 @@ foreach ($plan->run as $engine) {
                 $expectedServer = $expectations->serverVersion($engine);
                 if ($expectedServer !== null) {
                     expect(str_starts_with($version, $expectedServer.'.'))->toBeTrue();
+                }
+
+                $expectedFolding = $expectations->lowerCaseTableNames();
+                if ($expectedFolding !== null && $engine !== 'pgsql') {
+                    $folding = DB::connection($a->connection)->scalar('select concat(@@lower_case_table_names)');
+                    expect($folding)->toBe($expectedFolding);
                 }
             }
         } finally {

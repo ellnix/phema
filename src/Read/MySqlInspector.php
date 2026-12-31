@@ -13,6 +13,7 @@ use PDO;
 use PDOException;
 use Phema\Model\Index;
 use Phema\Model\Problem;
+use Phema\ServerNames;
 use Phema\SessionSettings;
 use RuntimeException;
 use UnexpectedValueException;
@@ -51,8 +52,17 @@ final class MySqlInspector implements Inspector
     /** @var WeakMap<Connection, array<string, MySqlDefinition>> By table name without the prefix. */
     private WeakMap $definitions;
 
-    public function __construct()
+    /** @var WeakMap<Connection, ServerNames> */
+    private WeakMap $names;
+
+    public function __construct(?ServerNames $names = null)
     {
+        $this->names = new WeakMap;
+
+        if ($names !== null) {
+            $this->names[$names->connection] = $names;
+        }
+
         $this->read = new WeakMap;
         $this->definitions = new WeakMap;
     }
@@ -163,12 +173,11 @@ final class MySqlInspector implements Inspector
      */
     private function keysThatNeedNoAction(MySqlConnection $connection, array $keys): array
     {
-        $prefix = $connection->getTablePrefix();
         $candidates = [];
 
         foreach ($keys as $row) {
             if ($this->text($row, 'update_rule') === 'CASCADE' && in_array($this->text($row, 'delete_rule'), ['RESTRICT', 'NO ACTION'], true)) {
-                $candidates[$prefix.$this->text($row, 'table_name')][$this->text($row, 'name')] = true;
+                $candidates[$this->text($row, 'table_name')][$this->text($row, 'name')] = true;
             }
         }
 
@@ -176,15 +185,17 @@ final class MySqlInspector implements Inspector
             return [];
         }
 
-        // Names are compared as spelt: a key that spells a column otherwise fails the dump.
+        // Column names are compared as spelt: a key that spells one otherwise fails the dump.
+        $names = $this->names($connection);
         $nullable = [];
 
         foreach ($this->select($connection,
             'select table_name as table_name, column_name as name from information_schema.columns '
             .'where table_schema = ? and is_nullable = ?', ['YES']) as $row) {
-            $nullable[$this->text($row, 'table_name')][$this->text($row, 'name')] = true;
+            $nullable[$names->fold($this->text($row, 'table_name'))][$this->text($row, 'name')] = true;
         }
 
+        $prefix = $connection->getTablePrefix();
         $needing = [];
 
         foreach ($this->select($connection,
@@ -193,10 +204,12 @@ final class MySqlInspector implements Inspector
             .'from information_schema.key_column_usage where table_schema = ? and referenced_table_name is not null') as $row) {
             ['table_name' => $table, 'name' => $name] = ['table_name' => $this->text($row, 'table_name'), 'name' => $this->text($row, 'name')];
 
-            if (isset($candidates[$table][$name])
-                && ! isset($nullable[$table][$this->text($row, 'column_name')])
-                && isset($nullable[$this->text($row, 'referenced_table_name')][$this->text($row, 'referenced_column_name')])) {
-                $needing[substr($table, strlen($prefix))][$name] = true;
+            $unprefixed = $names->unprefixed($table, $prefix);
+
+            if ($unprefixed !== null && isset($candidates[$unprefixed][$name])
+                && ! isset($nullable[$names->fold($table)][$this->text($row, 'column_name')])
+                && isset($nullable[$names->fold($this->text($row, 'referenced_table_name'))][$this->text($row, 'referenced_column_name')])) {
+                $needing[$unprefixed][$name] = true;
             }
         }
 
@@ -601,11 +614,11 @@ final class MySqlInspector implements Inspector
                 $problems[] = new Problem('sequence', null, $fullName, 'standalone sequences are not supported');
             }
 
-            if ($type === 'SEQUENCE' || $type === 'VIEW' || ! str_starts_with($fullName, $prefix)) {
+            $table = $this->names($connection)->unprefixed($fullName, $prefix);
+
+            if ($type === 'SEQUENCE' || $type === 'VIEW' || $table === null) {
                 continue;
             }
-
-            $table = substr($fullName, strlen($prefix));
 
             if ($type === 'SYSTEM VERSIONED') {
                 $problems[] = new Problem('option', $table, 'system_versioning', 'system versioning is not supported');
@@ -770,10 +783,10 @@ final class MySqlInspector implements Inspector
             .'event_object_table as table_name from information_schema.triggers where trigger_schema = ? order by trigger_name'));
 
         foreach ($triggers as $row) {
-            $table = $this->text($row, 'table_name');
+            $table = $this->names($connection)->unprefixed($this->text($row, 'table_name'), $prefix);
 
-            if (str_starts_with($table, $prefix)) {
-                $problems[] = new Problem('trigger', substr($table, strlen($prefix)), $this->text($row, 'name'), 'triggers are not supported');
+            if ($table !== null) {
+                $problems[] = new Problem('trigger', $table, $this->text($row, 'name'), 'triggers are not supported');
             }
         }
 
@@ -808,7 +821,7 @@ final class MySqlInspector implements Inspector
      */
     private function ofSchema(MySqlConnection $connection, array $rows): array
     {
-        if ((int) $this->text($this->select($connection, 'select concat(@@lower_case_table_names) as value', scoped: false)[0], 'value') !== 0) {
+        if ($this->names($connection)->folds()) {
             return $rows;
         }
 
@@ -886,10 +899,10 @@ final class MySqlInspector implements Inspector
         $tables = [];
 
         foreach ($this->tables($connection) as $row) {
-            $name = $this->text($row, 'name');
+            $name = $this->names($connection)->unprefixed($this->text($row, 'name'), $prefix);
 
-            if (in_array($this->text($row, 'type'), ['BASE TABLE', 'SYSTEM VERSIONED'], true) && str_starts_with($name, $prefix)) {
-                $tables[substr($name, strlen($prefix))] = $row;
+            if (in_array($this->text($row, 'type'), ['BASE TABLE', 'SYSTEM VERSIONED'], true) && $name !== null) {
+                $tables[$name] = $row;
             }
         }
 
@@ -919,10 +932,9 @@ final class MySqlInspector implements Inspector
         $kept = [];
 
         foreach ($rows as $row) {
-            $name = $this->text($row, 'table_name');
-            $table = substr($name, strlen($prefix));
+            $table = $this->names($connection)->unprefixed($this->text($row, 'table_name'), $prefix);
 
-            if (str_starts_with($name, $prefix) && isset($tables[$table])) {
+            if ($table !== null && isset($tables[$table])) {
                 $kept[] = [...$row, 'table_name' => $table];
             }
         }
@@ -1390,6 +1402,11 @@ final class MySqlInspector implements Inspector
                 $connection->statement('set session sql_mode = ?', [$mode]);
             }
         });
+    }
+
+    private function names(Connection $connection): ServerNames
+    {
+        return $this->names[$connection] ??= new ServerNames($connection);
     }
 
     private function supportsEngine(string $engine): bool
