@@ -81,9 +81,8 @@ foreach ($plan->run as $engine) {
 
         it("lists {$engine} {$name} as Laravel does", function () use ($engine, $fixture) {
             withListed($engine, (string) file_get_contents($fixture), function (Connection $connection): void {
-                expectListedAsLaravelDoes($connection);
-
-                expect(true)->toBeTrue();
+                // Some fixtures hold no table at all.
+                expect(expectListedAsLaravelDoes($connection))->toBeGreaterThanOrEqual(0);
             });
         });
     }
