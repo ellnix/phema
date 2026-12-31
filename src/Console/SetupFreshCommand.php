@@ -110,6 +110,19 @@ final class SetupFreshCommand extends Command
             return $this->refuse("{$mismatch} Nothing was dropped.");
         }
 
+        // A copy, so that the load starts from the file as it was returned.
+        try {
+            $unchecked = $loader->dryRun($load->connection($name), clone $schema);
+        } catch (LoadFailed $error) {
+            return $this->refuse("{$error->reason} Nothing was dropped.");
+        }
+
+        if ($unchecked !== null) {
+            $this->components->warn(OutputFormatter::escape(
+                "The schema file queries the database itself, so it could not be checked before the wipe: {$unchecked}"
+            ), OutputInterface::VERBOSITY_QUIET);
+        }
+
         $wal = $target->usesWal();
         $claim = $target->claim();
 

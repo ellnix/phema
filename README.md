@@ -157,7 +157,7 @@ Drops all tables, as `migrate:fresh` does, then loads the schema file and runs `
 
 **What stays**, except in a SQLite file: views without `--drop-views`, functions, procedures and events. On PostgreSQL also types without `--drop-types`, sequences of their own, materialized views even with `--drop-views`, and the tables under `dont_drop` in the connection, by default `spatial_ref_sys`. Views that depend on a dropped PostgreSQL table, materialized ones included, go with it.
 
-**Before it drops anything** it prints the connection, the database and the kinds of objects it will drop, also with `--quiet`. With `--silent` it shows nothing at all. It drops nothing when one of its checks fails, see [When a setup is refused](#when-a-setup-is-refused). If the load fails after the wipe, the old tables are gone.
+**Before it drops anything** it prints the connection, the database and the kinds of objects it will drop, also with `--quiet`. With `--silent` it shows nothing at all. It drops nothing when one of its checks fails, see [When a setup is refused](#when-a-setup-is-refused). It first runs the schema file in a dry run, so that what Phema itself would refuse is found before the wipe. If the load fails after the wipe, on something only the database server can tell, the old tables are gone.
 
 `phema:setup` and `phema:setup:fresh` never load Laravel's own `database/schema/*.sql` dumps.
 
@@ -329,7 +329,7 @@ Loading needs the privileges your migrations need.
 
 The defaults and generated columns in the file hold SQL that was copied from a database. If that database belongs to someone who can write anything into it, the SQL must not do more than its place allows. So a load refuses a table, before creating anything of it, when an expression in it (a default, `storedAs()` or `virtualAs()`) could be read differently by the target database and reach beyond its place. The message names the table and the column. Ordinary expressions are not affected, and `phema:dump` already reports an expression that its own database would refuse.
 
-This check runs while the tables are being created. `phema:setup:fresh` has therefore already dropped the old tables when a load is refused, and on MySQL and MariaDB the tables created before the refused one stay. Only a refused table prefix is known before the wipe.
+This check runs while the tables are being created, and on MySQL and MariaDB the tables created before the refused one stay. `phema:setup:fresh` also makes it before it drops anything.
 
 Also refused:
 
@@ -346,7 +346,7 @@ PostgreSQL writes casts with `::`, so on PHP 8.3 the rule about `?` or `:` hits 
 
 `phema:setup:fresh` checks what it can first, and drops nothing if a check fails. These checks do not catch every way a load can fail. It refuses when:
 
-- the schema file is missing, is not valid PHP, does not return a Phema schema, or lists something else than migration names. Errors inside `definition()`, including a [refused expression](#a-load-refuses-an-expression) or enum column, only show during the load, after the wipe
+- the schema file is missing, is not valid PHP, does not return a Phema schema, or lists something else than migration names. To find errors inside `definition()`, including a [refused expression](#a-load-refuses-an-expression) or enum column, it runs `definition()` once while every configured connection only pretends, and then once more to load. What only the database server can tell, such as a type it does not have or a foreign key it rejects, still shows during the load, after the wipe. A file that queries the database gets empty answers in the first run; if it then fails, you get a warning and the wipe goes ahead
 - the connection can reach more than one server: a list under `write`, or several hosts
 - a `::read` connection is configured differently from the write server
 - the load would go to another database or schema than the one that is wiped

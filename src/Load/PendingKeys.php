@@ -18,6 +18,11 @@ final class PendingKeys
     /** @var array<string, array{Closure(string): string, array<string, true>}> Folding and the awaited tables, by connection. */
     private array $awaited = [];
 
+    public function __construct(
+        /** Nothing is sent: tables are only compiled and checked. */
+        public readonly bool $dryRun = false,
+    ) {}
+
     /**
      * Whether a key of a table that was there before the load names this one.
      * Asked first before the load creates anything on the connection, so that

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `phema:setup:fresh` now checks the whole schema file before it drops anything, so a refused expression or an error inside `definition()` leaves the old tables in place.
+
 ## [0.2.0] - 2026-12-31
 
 ### Changed

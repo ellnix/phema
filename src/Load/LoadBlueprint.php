@@ -62,7 +62,8 @@ final class LoadBlueprint extends Blueprint
             $statements = $this->toSql();
             $keyed = null;
 
-            $creates = $this->creating() && in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true);
+            // A dry run asks nothing, so it compiles the statements one by one.
+            $creates = ! self::pending()->dryRun && $this->creating() && in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true);
 
             if ($creates && ! $this->needsItsOwnStatements()) {
                 [$statements, $keyed] = $this->inOneStatement($statements);
@@ -292,6 +293,10 @@ final class LoadBlueprint extends Blueprint
 
         if (in_array(true, $unprepared, true) || $this->emulatesPrepares()) {
             $this->refuseWhatEndsAStatement();
+        }
+
+        if (self::pending()->dryRun) {
+            return false;
         }
 
         $this->ensureExtensionsExist();
@@ -601,10 +606,10 @@ final class LoadBlueprint extends Blueprint
     /**
      * Suspend an outer load while a nested definition runs.
      */
-    public static function suspendPending(): PendingKeys
+    public static function suspendPending(PendingKeys $next = new PendingKeys): PendingKeys
     {
         $pending = self::pending();
-        self::$pending = null;
+        self::$pending = $next;
 
         return $pending;
     }

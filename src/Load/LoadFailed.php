@@ -41,6 +41,11 @@ final class LoadFailed extends RuntimeException
         return new self('Phema cannot load on PostgreSQL because current_schema() is null.');
     }
 
+    public static function forDefinition(Throwable $previous): self
+    {
+        return new self("Phema could not run the schema file: {$previous->getMessage()}", previous: $previous);
+    }
+
     public static function forTable(string $table, string $driver, Throwable $previous): self
     {
         $reason = "Phema could not load table [{$table}]: {$previous->getMessage()}";
