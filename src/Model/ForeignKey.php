@@ -17,10 +17,10 @@ namespace Phema\Model;
  * sorts unnamed keys by columns, target, onDelete and onUpdate, never keeping
  * read order, and prints them in that order.
  *
- * An action is null when it is what the engine does when none is written. A
- * MariaDB server does not tell "restrict" and "no action" apart reliably, so
- * both are null there, except "no action" on delete where the server could not
- * add the key without it.
+ * An action is null when it is what the engine does when none is written. On
+ * MySQL and MariaDB "restrict" and "no action" are both that, so that the two
+ * write the same file, except "no action" on delete where MariaDB could not add
+ * the key without it.
  */
 final readonly class ForeignKey
 {

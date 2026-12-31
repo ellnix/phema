@@ -277,7 +277,7 @@ Outside that, loading fails with an error, or Laravel ignores the feature, as it
 
 When a table uses `geometry`, `geography` or `vector`, loading on PostgreSQL creates the `postgis` or `vector` extension first.
 
-A team should dump from one engine. MySQL and MariaDB developers who run the same migrations, with `collation` set in the connection, get the same file, unless a migration uses raw expressions, declares `char(36)` itself, or writes `restrict` on a foreign key. SQLite in particular does not keep string lengths, integer sizes or comments, so a file dumped there differs from one dumped on a server. Developers who run SQLite beside a team on another engine should [turn the automatic update off](#configuration).
+A team should dump from one engine. MySQL and MariaDB developers who run the same migrations, with `collation` set in the connection, get the same file, unless a migration uses raw expressions or declares `char(36)` itself. SQLite in particular does not keep string lengths, integer sizes or comments, so a file dumped there differs from one dumped on a server. Developers who run SQLite beside a team on another engine should [turn the automatic update off](#configuration).
 
 ## Differences after a load
 
@@ -290,7 +290,7 @@ Dumped and loaded on the same engine, the structure is the same, except for this
 | PostgreSQL | a plain unique index | a unique constraint: drop it with `dropUnique`, not `dropIndex` |
 | MySQL, MariaDB | integer display widths, except `tinyint(1)` | no width |
 | MySQL, MariaDB | no row format, while the connection's `engine` setting names one | that row format |
-| MariaDB | a foreign key with `RESTRICT` or `NO ACTION` | no action written, which MariaDB treats the same; `on delete no action` is written where MariaDB cannot make the key without it |
+| MySQL, MariaDB | a foreign key with `RESTRICT` or `NO ACTION` | no action written: they act the same on rows, so the file does not carry `restrict` to PostgreSQL or SQLite; `on delete no action` is written where MariaDB cannot make the key without it. On MariaDB one later change differs: with `on update cascade` and both columns nullable, making the child column `not null` is allowed with `NO ACTION` and refused with `RESTRICT` or no clause |
 | SQLite | an inline `UNIQUE` | a unique index with Laravel's usual name |
 | SQLite | `int`, `tinyint`, `smallint`, `mediumint` or `bigint` outside the primary key; inside it they cannot be dumped | `integer`, which stores the same values |
 | SQLite | `INTEGER PRIMARY KEY` without `AUTOINCREMENT` | with it: the highest deleted id is not used again |
