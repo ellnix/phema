@@ -1,0 +1,63 @@
+<?php
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void
+    {
+        Schema::create('children', function (Blueprint $table) {
+            $table->integer('id');
+            $table->unsignedBigInteger('a')->nullable();
+            $table->unsignedBigInteger('b')->nullable();
+            $table->unsignedBigInteger('c')->nullable();
+            $table->unsignedBigInteger('d')->nullable();
+            $table->integer('e')->nullable();
+            $table->primary(['id']);
+            $table->index(['c'], 'fk_cascade');
+            $table->index(['a'], 'fk_none');
+            $table->index(['d', 'e'], 'fk_pair');
+            $table->index(['b'], 'fk_restrict');
+            $table->foreign(['c'], 'fk_cascade')->references(['id'])->on('parents')->onDelete('cascade')->onUpdate('cascade');
+            $table->foreign(['a'], 'fk_none')->references(['id'])->on('parents');
+            $table->foreign(['d', 'e'], 'fk_pair')->references(['id', 'part'])->on('parents')->onDelete('set null')->onUpdate('set null');
+            $table->foreign(['b'], 'fk_restrict')->references(['id'])->on('parents')->onDelete('restrict')->onUpdate('restrict');
+        });
+
+        Schema::create('composite', function (Blueprint $table) {
+            $table->unsignedBigInteger('id')->autoIncrement();
+            $table->integer('part');
+            $table->primary(['id', 'part']);
+        });
+
+        Schema::create('nodes', function (Blueprint $table) {
+            $table->integer('id');
+            $table->integer('parent')->nullable();
+            $table->primary(['id']);
+            $table->index(['parent'], 'nodes_parent');
+            $table->foreign(['parent'], 'nodes_parent')->references(['id'])->on('nodes');
+        });
+
+        Schema::create('parents', function (Blueprint $table) {
+            $table->unsignedBigInteger('id');
+            $table->integer('part');
+            $table->primary(['id']);
+            $table->unique(['id', 'part'], 'parents_pair');
+        });
+
+        Schema::create('signed_keys', function (Blueprint $table) {
+            $table->integer('id')->autoIncrement();
+        });
+
+        Schema::create('unsigned_keys', function (Blueprint $table) {
+            $table->increments('id');
+        });
+    }
+
+    public function migrations(): array
+    {
+        return [];
+    }
+};
