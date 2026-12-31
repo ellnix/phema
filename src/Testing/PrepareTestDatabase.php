@@ -8,6 +8,7 @@ use Closure;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\DatabaseRefreshed;
 use Illuminate\Database\Migrations\Migrator;
@@ -59,12 +60,14 @@ final readonly class PrepareTestDatabase
         $connection = $options['--database'] ?? null;
         $connection = is_string($connection) ? $connection : null;
 
-        $this->refuseForeignTables($connection, isset($options['--drop-views']));
-
         $this->withoutDumps(function () use ($options, $connection): void {
             $database = $connection === null ? [] : ['--database' => $connection];
+            $wipes = array_intersect_key($options, ['--drop-views' => true, '--drop-types' => true]);
 
-            $this->run('phema:setup:fresh', $database + array_intersect_key($options, ['--drop-views' => true, '--drop-types' => true]));
+            $this->keepingReadServer($connection, function () use ($connection, $database, $wipes): void {
+                $this->refuseForeignContents($connection, isset($wipes['--drop-views']), isset($wipes['--drop-types']));
+                $this->run('phema:setup:fresh', $database + $wipes);
+            });
 
             $seeds = isset($options['--seed']) || isset($options['--seeder']);
 
@@ -81,7 +84,7 @@ final readonly class PrepareTestDatabase
      * may well not be a test database: a cached configuration ignores the
      * settings of the tests. phema:setup:fresh would drop it all.
      */
-    private function refuseForeignTables(?string $connection, bool $views): void
+    private function refuseForeignContents(?string $connection, bool $views, bool $types): void
     {
         $migrator = $this->app->make(Migrator::class);
         $name = $this->app->make(SchemaLoad::class)->connectionName($connection);
@@ -91,34 +94,100 @@ final readonly class PrepareTestDatabase
             $this->app->make(SchemaLoad::class)->connection($name)->useWriteConnectionWhenReading();
 
             $exists = false;
-            $migrator->usingConnection($connection, function () use ($migrator, &$exists): void {
-                $exists = $migrator->repositoryExists();
+            $failure = null;
+            // Laravel 12.20 stays on the connection when the closure throws.
+            $migrator->usingConnection($connection, function () use ($migrator, &$exists, &$failure): void {
+                try {
+                    $exists = $migrator->repositoryExists();
+                } catch (Throwable $error) {
+                    $failure = $error;
+                }
             });
+
+            if ($failure !== null) {
+                throw $failure;
+            }
 
             if ($exists) {
                 return;
             }
 
             $target = WipeTarget::of($this->app->make(DatabaseManager::class), $name);
-            $tables = $target->leftovers($views, $this->app->make(ExtensionTables::class));
+            $found = array_filter($target->contents($views, $types, $this->app->make(ExtensionTables::class)));
         } catch (Throwable $error) {
             throw new RuntimeException("Phema could not prepare the test database: {$error->getMessage()}", previous: $error);
         }
 
-        if ($tables === []) {
+        if ($found === []) {
             return;
         }
 
         $database = $target->database() ?? $target->connection->getDatabaseName();
+        $listed = [];
+
+        foreach ($found as $kind => $names) {
+            $listed[] = "{$kind} [".implode(', ', array_slice($names, 0, 5)).(count($names) > 5 ? ', ...' : '').']';
+        }
 
         throw new RuntimeException(
-            "Phema could not prepare the test database: [{$database}] on the [{$name}] connection has tables "
-            .'['.implode(', ', array_slice($tables, 0, 5)).(count($tables) > 5 ? ', ...' : '').'] but no migrations table, '
-            .'so it may not be a test database. Nothing was dropped; migrate:fresh would keep these tables too. '
+            "Phema could not prepare the test database: [{$database}] on the [{$name}] connection has "
+            .implode(' and ', $listed).' but no migrations table, '
+            .'so it may not be a test database. Nothing was dropped; migrate:fresh would keep all this. '
             ."If it is the test database, for example after a preparation that failed half way, clear it with \"php artisan phema:setup:fresh --database={$name}\". "
             .'A command run by hand does not read phpunit.xml: give it the test settings, for example with --env=testing, '
             .'and check the database it names, since outside production it does not ask. For parallel testing, add --recreate-databases once instead.'
         );
+    }
+
+    /**
+     * Loading leaves a connection reading from the write server. The tests are
+     * to find it as they would after migrate:fresh.
+     *
+     * @param  Closure(): void  $work
+     */
+    private function keepingReadServer(?string $connection, Closure $work): void
+    {
+        $load = $this->app->make(SchemaLoad::class);
+        $name = $load->connectionName($connection);
+        $before = $this->readsFromWriteServer($load->connection($name));
+
+        try {
+            $work();
+        } finally {
+            $load->connection($name)->useWriteConnectionWhenReading($before);
+        }
+    }
+
+    /**
+     * Whether useWriteConnectionWhenReading() is on. Laravel has no getter for
+     * it, so this sees whether a read would ask for the read connection, with a
+     * stand-in there that connects to nothing.
+     */
+    private function readsFromWriteServer(Connection $connection): bool
+    {
+        $read = $connection->getRawReadPdo();
+        $modified = $connection->hasModifiedRecords();
+        $asked = new class
+        {
+            public bool $forReadServer = false;
+        };
+
+        // With "sticky", changed records would send the read to the write server too.
+        $connection->setRecordModificationState(false);
+        $connection->setReadPdo(function () use ($asked): null {
+            $asked->forReadServer = true;
+
+            return null;
+        });
+
+        try {
+            $connection->getReadPdo();
+        } finally {
+            $connection->setReadPdo($read);
+            $connection->setRecordModificationState($modified);
+        }
+
+        return ! $asked->forReadServer;
     }
 
     /**

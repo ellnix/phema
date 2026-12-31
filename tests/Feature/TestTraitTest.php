@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use Illuminate\Console\OutputStyle;
+use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\ParallelRunner;
 use Phema\Testing\PrepareTestDatabase;
 use Phema\Tests\Support\Engines;
@@ -276,7 +278,7 @@ foreach (Engines::only('sqlite')->run as $engine) {
             $prepare = fn () => app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
             $connection->statement('create view one as select 1 as one');
 
-            expect($prepare)->toThrow(RuntimeException::class, 'has tables [main.one]');
+            expect($prepare)->toThrow(RuntimeException::class, 'has views [main.one]');
 
             $connection->statement('drop view one');
             // Leaves sqlite_sequence behind.
@@ -323,7 +325,7 @@ foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
             DB::connection($database->connection)->statement('create view one as select 1 as one');
             $prepare = fn (bool $views) => app(PrepareTestDatabase::class)->from(['--database' => $database->connection, '--drop-views' => $views]);
 
-            expect(fn () => $prepare(true))->toThrow(RuntimeException::class, 'has tables [');
+            expect(fn () => $prepare(true))->toThrow(RuntimeException::class, 'has views [');
 
             $prepare(false);
 
@@ -375,4 +377,129 @@ foreach (Engines::only('sqlite')->run as $engine) {
             expect(app(OutputStyle::class))->toBe($made);
         });
     });
+}
+
+foreach (Engines::only('sqlite')->run as $engine) {
+    test('views of a SQLite database in memory count, as the wipe ends the database', function () use ($engine) {
+        SetupApp::run($engine, function (): void {
+            config(['database.connections.memory_case' => Engines::connectionConfig('sqlite', ':memory:')]);
+            DB::connection('memory_case')->statement('create view one as select 1 as one');
+
+            expect(fn () => app(PrepareTestDatabase::class)->from(['--database' => 'memory_case']))
+                ->toThrow(RuntimeException::class, 'has views [main.one]')
+                ->and(Schema::connection('memory_case')->hasView('one'))->toBeTrue();
+        });
+    });
+
+    test('the preparation leaves the connection reading from where it read before', function (bool $onWrite, ?string $failure) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($onWrite, $failure): void {
+            $database = $app->database('a');
+            $replica = $app->database('b');
+            migrationsTable($database);
+            SetupApp::precious($replica, 'where');
+            $connection = "database.connections.{$database->connection}";
+            config([
+                "{$connection}.read" => ['database' => config("database.connections.{$replica->connection}.database")],
+                "{$connection}.write" => ['database' => config("{$connection}.database")],
+                "{$connection}.sticky" => true,
+            ]);
+            DB::purge($database->connection);
+            DB::connection($database->connection)->useWriteConnectionWhenReading($onWrite);
+            // With "sticky", this alone sends the reads that follow to the write server.
+            DB::connection($database->connection)->statement('delete from migrations');
+
+            if ($failure !== null) {
+                config(['phema.schema_file' => $app->file('failing.php', $failure)]);
+            }
+
+            try {
+                app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
+                $failed = false;
+            } catch (RuntimeException) {
+                $failed = true;
+            }
+
+            // What changed records do with "sticky" is not for the preparation to say.
+            DB::connection($database->connection)->forgetRecordModificationState();
+
+            expect($failed)->toBe($failure !== null)
+                // Only the read server has this table.
+                ->and(DB::connection($database->connection)->select("select name from sqlite_master where name = 'where'"))->toHaveCount($onWrite ? 0 : 1);
+        });
+    })->with(['on the read server' => false, 'on the write server' => true])->with([
+        'succeeding' => [null],
+        'failing in the load' => ['<?php return new class extends Phema\PhemaSchema { public function definition(): void { throw new LogicException("no"); } public function migrations(): array { return []; } };'],
+    ]);
+
+    test('a database that cannot be asked leaves the default connection as it was', function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app): void {
+            $database = $app->database();
+            $default = DB::getDefaultConnection();
+            // usingConnection() as Laravel 12.20 has it.
+            app()->instance('migrator', new class(app('migration.repository'), app('db'), app('files'), app('events')) extends Migrator
+            {
+                public function usingConnection($name, callable $callback): mixed
+                {
+                    $previous = $this->resolver->getDefaultConnection();
+                    $this->setConnection($name);
+                    $result = $callback();
+                    $this->setConnection($previous);
+
+                    return $result;
+                }
+            });
+            app()->alias('migrator', Migrator::class);
+            $app->file('broken.sqlite', str_repeat('not a database ', 100));
+            config(["database.connections.{$database->connection}.database" => dirname($app->file('x', '')).'/broken.sqlite']);
+            DB::purge($database->connection);
+
+            expect(fn () => app(PrepareTestDatabase::class)->from(['--database' => $database->connection]))->toThrow(RuntimeException::class)
+                ->and(DB::getDefaultConnection())->toBe($default);
+        });
+    });
+}
+
+foreach (Engines::only('pgsql')->run as $engine) {
+    test('views and types count where they would be dropped', function (string $create, string $option, string $listed) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($create, $option, $listed): void {
+            $database = $app->database();
+            $connection = DB::connection($database->connection);
+            $connection->statement($create);
+            $exists = fn (): bool => (bool) $connection->scalar("select to_regtype('one') is not null or to_regclass('one') is not null");
+            $prepare = fn (bool $drop) => app(PrepareTestDatabase::class)->from(['--database' => $database->connection, $option => $drop]);
+
+            expect(fn () => $prepare(true))->toThrow(RuntimeException::class, $listed)
+                ->and($exists())->toBeTrue();
+
+            $prepare(false);
+
+            expect($exists())->toBeTrue()
+                ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+        });
+    })->with([
+        'a view' => ['create view one as select 1 as one', '--drop-views', 'has views [public.one]'],
+        'an enum' => ["create type one as enum ('a')", '--drop-types', 'has types [public.one]'],
+        'a domain' => ['create domain one as integer', '--drop-types', 'has types [public.one]'],
+        'a composite type' => ['create type one as (a integer)', '--drop-types', 'has types [public.one]'],
+    ]);
+
+    test('what an extension owns does not count', function (string $extension, string $option) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($extension, $option): void {
+            $database = $app->database();
+            DB::connection($database->connection)->statement("create extension {$extension}");
+
+            try {
+                app(PrepareTestDatabase::class)->from(['--database' => $database->connection, $option => true]);
+                $message = '';
+            } catch (RuntimeException $error) {
+                // Laravel 12 then fails to drop a view of the extension, which is its own matter.
+                $message = $error->getMessage();
+            }
+
+            expect(str_contains($message, 'no migrations table'))->toBeFalse();
+        });
+    })->with([
+        'types' => ['citext', '--drop-types'],
+        'views' => ['pg_buffercache', '--drop-views'],
+    ]);
 }
