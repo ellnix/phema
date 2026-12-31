@@ -68,7 +68,7 @@ final class LoadBlueprint extends Blueprint
                 [$statements, $keyed] = $this->inOneStatement($statements);
             }
 
-            $inline = $this->send($statements, $keyed);
+            $inline = $this->send($statements, $keyed, $creates);
 
             if ($creates) {
                 self::pending()->created($this->connection, $this->getTable());
@@ -262,9 +262,10 @@ final class LoadBlueprint extends Blueprint
      *
      * @param  array<mixed>  $statements  Compiled by Laravel's grammar.
      * @param  ?string  $keyed  The first of them with the table's foreign keys in it.
+     * @param  bool  $creates  Whether the first of them creates a MySQL or MariaDB table.
      * @return bool Whether that one made the table.
      */
-    private function send(array $statements, ?string $keyed): bool
+    private function send(array $statements, ?string $keyed, bool $creates): bool
     {
         /** @var list<string> $statements */
         $unprepared = array_map(fn (string $sql): bool => PdoParser::misreads($this->connection, $sql), $statements);
@@ -280,11 +281,42 @@ final class LoadBlueprint extends Blueprint
 
         $inline = $keyed !== null && $this->createUnchecked($keyed);
 
-        foreach ($inline ? array_slice($statements, 1) : $statements as $statement) {
-            $this->execute($statement);
+        foreach ($statements as $number => $statement) {
+            if ($number > 0 || ! $creates) {
+                $this->execute($statement);
+            } elseif (! $inline) {
+                $this->createTable($statement);
+            }
         }
 
         return $inline;
+    }
+
+    /**
+     * A key an earlier create statement made can be wrong in a way the server
+     * only says when it gets to the table the key names. Such keys are taken
+     * out again, to be added at the end, where the server says it of them.
+     */
+    private function createTable(string $sql): void
+    {
+        try {
+            $this->execute($sql);
+        } catch (QueryException $exception) {
+            $waiting = array_filter(self::pending()->keys, fn (PendingKey $key): bool => $key->inline
+                && $key->connection->getName() === $this->connection->getName()
+                && strcasecmp($key->target(), $this->getTable()) === 0);
+
+            if ($waiting === []) {
+                throw $exception;
+            }
+
+            foreach ($waiting as $key) {
+                self::dropForeignKey($key);
+                $key->inline = false;
+            }
+
+            $this->execute($sql);
+        }
     }
 
     private function execute(string $sql): void

@@ -7,15 +7,22 @@ namespace Phema\Load;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\ForeignKeyDefinition;
 
-final readonly class PendingKey
+final class PendingKey
 {
     public function __construct(
-        public Connection $connection,
-        public string $table,
-        public ForeignKeyDefinition $definition,
+        public readonly Connection $connection,
+        public readonly string $table,
+        public readonly ForeignKeyDefinition $definition,
         /** Made by the table's create statement, which no server checks in full. */
         public bool $inline,
     ) {}
+
+    public function target(): string
+    {
+        $table = $this->definition->get('on');
+
+        return is_string($table) ? $table : '';
+    }
 
     public function name(): string
     {
