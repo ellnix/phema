@@ -159,7 +159,7 @@ final class LoadBlueprint extends Blueprint
 
         foreach ($this->foreignKeys as $foreign) {
             if (! $this->covers($covering, $this->plainColumns($foreign->get('columns')))
-                || $foreign->get('inplace') || $foreign->get('lock') || ! $this->checkable($foreign)) {
+                || ! $this->checkable($foreign)) {
                 return [$statements, null];
             }
 
@@ -193,13 +193,12 @@ final class LoadBlueprint extends Blueprint
     }
 
     /**
-     * Whether the check after the load can see the key: it looks at permanent
-     * tables of this database.
+     * Whether the check after the load can see the key's target: it looks at
+     * the tables of the current database.
      */
     private function checkable(ForeignKeyDefinition $foreign): bool
     {
-        return ! $this->temporary
-            && ! str_contains($this->asString($foreign->get('on')), '.');
+        return ! str_contains($this->asString($foreign->get('on')), '.');
     }
 
     /**
@@ -320,9 +319,10 @@ final class LoadBlueprint extends Blueprint
         try {
             $this->execute($sql);
         } catch (QueryException $exception) {
+            $fold = MySqlKeyCheck::folder($this->connection);
             $waiting = array_filter(self::pending()->keys, fn (PendingKey $key): bool => $key->inline
                 && $key->connection->getName() === $this->connection->getName()
-                && strcasecmp($key->target(), $this->getTable()) === 0);
+                && $fold($key->target()) === $fold($this->getTable()));
 
             if ($waiting === []) {
                 throw $exception;

@@ -50,7 +50,28 @@ final readonly class MySqlKeyCheck
     {
         return in_array($connection->scalar('select @@lower_case_table_names', [], false), [0, '0'], true)
             ? fn (string $name): string => $name
-            : self::lower(...);
+            : self::lowerer($connection);
+    }
+
+    /**
+     * Lower case as the server has it, which PHP's is not for every letter.
+     * Column names are compared this way on every server, table names only where
+     * the server folds them.
+     *
+     * @return Closure(string): string
+     */
+    private static function lowerer(Connection $connection): Closure
+    {
+        $known = [];
+
+        return function (string $name) use ($connection, &$known): string {
+            // Both agree on ASCII, which needs no query.
+            if (preg_match('/[^\x00-\x7F]/', $name) !== 1) {
+                return strtolower($name);
+            }
+
+            return $known[$name] ??= (string) self::rows($connection, 'select lower(convert(? using utf8mb3) collate utf8mb3_general_ci) as l', [$name])[0]['l'];
+        };
     }
 
     public static function keeps(PendingKey $key): bool
@@ -74,11 +95,6 @@ final readonly class MySqlKeyCheck
      */
     public function failures(): array
     {
-        // A caller who has the checks off does not get keys verified, as ever.
-        if (in_array($this->connection->scalar('select @@session.foreign_key_checks', [], false), [0, '0'], true)) {
-            return [];
-        }
-
         ['doubtful' => $doubtful, 'missing' => $failures] = $this->sorted();
 
         foreach ($doubtful as $key) {
@@ -152,8 +168,8 @@ final readonly class MySqlKeyCheck
      */
     private function unlikeTheirColumns(Closure $fold, array $cascades): array
     {
-        // Column names are compared without case on every server.
-        $at = fn (?string $table, ?string $column): string => $fold((string) $table).'.'.self::lower((string) $column);
+        $lower = self::lowerer($this->connection);
+        $at = fn (?string $table, ?string $column): string => $fold((string) $table).'.'.$lower((string) $column);
         $columns = [];
 
         foreach (self::rows($this->connection, 'select table_name as t, column_name as c, is_nullable as n from information_schema.columns where table_schema = database()') as $column) {
@@ -184,12 +200,6 @@ final readonly class MySqlKeyCheck
         }
 
         return $unlike;
-    }
-
-    /** One letter for one letter, as the server does it: "İ" gives "i". */
-    private static function lower(string $name): string
-    {
-        return mb_convert_case($name, MB_CASE_LOWER_SIMPLE, 'UTF-8');
     }
 
     /**
