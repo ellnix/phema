@@ -602,15 +602,32 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
-    test("{$variant}: a key between tables PHP would lowercase otherwise can be dumped again", function () use ($variant) {
+    test("{$variant}: a key between tables PHP would lowercase otherwise ends as the server has it", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
-            $a->statement('create table `Çİ` (id bigint unsigned primary key)');
-            $a->statement('create table `İÇ` (id bigint unsigned primary key, parent_id bigint unsigned null, key by_parent (parent_id), constraint child_parent foreign key (parent_id) references `Çİ` (id))');
+            // MariaDB with folded names cannot add this key at all.
+            $b->statement('create table `Çİ` (id bigint unsigned primary key)');
+            $b->statement('create table `İÇ` (id bigint unsigned primary key, parent_id bigint unsigned null, key by_parent (parent_id))');
+            $accepted = rescue(fn () => $b->statement('alter table `İÇ` add constraint child_parent foreign key (parent_id) references `Çİ` (id)'), false, false);
 
-            // The dump writes the child first where the names sort that way, before its target exists.
-            [$first, $second] = MySql::roundTrip($a, $b);
+            $load = fn () => inlineLoad($a, function (): void {
+                Schema::create('İÇ', function (Blueprint $table): void {
+                    $table->unsignedBigInteger('id')->primary();
+                    $table->unsignedBigInteger('parent_id')->nullable();
+                    $table->index('parent_id', 'by_parent');
+                    $table->foreign('parent_id', 'child_parent')->references('id')->on('Çİ');
+                });
+                Schema::create('Çİ', function (Blueprint $table): void {
+                    $table->unsignedBigInteger('id')->primary();
+                });
+            });
 
-            expect($second)->toBe($first);
+            if ($accepted === false) {
+                expect($load)->toThrow(LoadFailed::class);
+            } else {
+                $load();
+                expect(MySql::translate($a)->problems)->toBe([])
+                    ->and(inlineKeys($a))->toBe(inlineKeys($b));
+            }
         });
     });
 
