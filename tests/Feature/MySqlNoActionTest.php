@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\QueryException;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\MySql;
 
@@ -84,6 +85,59 @@ foreach (Engines::only('mariadb')->run as $engine) {
 
             expect(substr_count($first, "->onDelete('no action')"))->toBe(1)
                 ->and($first)->toMatch("/'needs'\)[^;]*->onDelete\('no action'\)/");
+        });
+    });
+}
+
+foreach (Engines::only('mariadb')->run as $engine) {
+    test("{$engine}: columns that differ only in letters some folding takes for one are told apart", function (string $referenced, string $other) {
+        MySql::onDatabases('mariadb', function (MySqlConnection $a, MySqlConnection $b) use ($referenced, $other) {
+            // The referenced column is not null, its near namesake is nullable.
+            $a->statement("set session sql_mode = ''");
+
+            try {
+                $a->statement("create table parents (id int primary key, `{$referenced}` int not null, `{$other}` int null, unique by_code (`{$referenced}`))");
+            } catch (QueryException $exception) {
+                // Before 11.x MariaDB takes "i" and "İ" for one name, so no such table can be.
+                expect($exception->getMessage())->toContain('Duplicate column name');
+
+                return;
+            }
+
+            $a->statement('create table children (id int primary key, x int not null, key by_x (x), '
+                ."constraint plain foreign key (x) references parents (`{$referenced}`) on update cascade)");
+
+            [$first, $second] = MySql::roundTrip($a, $b);
+
+            expect($first)->not->toContain('no action')->and($second)->toBe($first);
+        });
+    })->with([
+        // One to PHP's mb_strtolower().
+        'sharp s' => ['ß', 'ẞ'],
+        // One to the server's lower().
+        'dotted I' => ['i', 'İ'],
+    ]);
+
+    test("{$engine}: a key that needs no action leaves the actions of the other keys alone", function () {
+        MySql::onDatabases('mariadb', function (MySqlConnection $a, MySqlConnection $b) {
+            // All four go from a column that is not null into one that may be.
+            $a->statement("set session sql_mode = ''");
+            $a->statement('create table parents (id int primary key, code int null, unique by_code (code))');
+            $a->statement('create table children (id int primary key, w int not null, x int not null, y int not null, z int not null, '
+                .'key by_w (w), key by_x (x), key by_y (y), key by_z (z), '
+                .'constraint needs foreign key (w) references parents (code) on delete no action on update cascade, '
+                .'constraint both_cascade foreign key (x) references parents (code) on delete cascade on update cascade, '
+                .'constraint delete_cascade foreign key (y) references parents (code) on delete cascade, '
+                .'constraint plain foreign key (z) references parents (code))');
+
+            [$first, $second] = MySql::roundTrip($a, $b);
+
+            expect(substr_count($first, "->onDelete('no action')"))->toBe(1)
+                ->and($first)->toMatch("/'needs'\)[^;]*->onDelete\('no action'\)/")
+                ->toMatch("/'both_cascade'\)[^;]*->onDelete\('cascade'\)/")
+                ->toMatch("/'delete_cascade'\)[^;]*->onDelete\('cascade'\)/")
+                ->and($second)->toBe($first)
+                ->and(MySql::snapshotOfTable($b, 'children'))->toBe(MySql::snapshotOfTable($a, 'children'));
         });
     });
 }

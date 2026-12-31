@@ -146,31 +146,40 @@ final class MySqlInspector implements Inspector
      */
     private function keysThatNeedNoAction(MySqlConnection $connection, array $keys): array
     {
-        $keys = array_filter($keys, fn (array $row): bool => $this->text($row, 'update_rule') === 'CASCADE'
-            && in_array($this->text($row, 'delete_rule'), ['RESTRICT', 'NO ACTION'], true));
+        $prefix = $connection->getTablePrefix();
+        $candidates = [];
 
-        if ($keys === []) {
+        foreach ($keys as $row) {
+            if ($this->text($row, 'update_rule') === 'CASCADE' && in_array($this->text($row, 'delete_rule'), ['RESTRICT', 'NO ACTION'], true)) {
+                $candidates[$prefix.$this->text($row, 'table_name')][$this->text($row, 'name')] = true;
+            }
+        }
+
+        if ($candidates === []) {
             return [];
         }
 
+        // Names are compared as spelt: a key that spells a column otherwise fails the dump.
         $nullable = [];
 
         foreach ($this->select($connection,
             'select table_name as table_name, column_name as name from information_schema.columns '
             .'where table_schema = ? and is_nullable = ?', ['YES']) as $row) {
-            $nullable[$this->text($row, 'table_name')][mb_strtolower($this->text($row, 'name'))] = true;
+            $nullable[$this->text($row, 'table_name')][$this->text($row, 'name')] = true;
         }
 
-        $prefix = $connection->getTablePrefix();
         $needing = [];
 
         foreach ($this->select($connection,
             'select table_name as table_name, constraint_name as name, column_name as column_name, '
             .'referenced_table_name as referenced_table_name, referenced_column_name as referenced_column_name '
             .'from information_schema.key_column_usage where table_schema = ? and referenced_table_name is not null') as $row) {
-            if (! isset($nullable[$this->text($row, 'table_name')][mb_strtolower($this->text($row, 'column_name'))])
-                && isset($nullable[$this->text($row, 'referenced_table_name')][mb_strtolower($this->text($row, 'referenced_column_name'))])) {
-                $needing[substr($this->text($row, 'table_name'), strlen($prefix))][$this->text($row, 'name')] = true;
+            ['table_name' => $table, 'name' => $name] = ['table_name' => $this->text($row, 'table_name'), 'name' => $this->text($row, 'name')];
+
+            if (isset($candidates[$table][$name])
+                && ! isset($nullable[$table][$this->text($row, 'column_name')])
+                && isset($nullable[$this->text($row, 'referenced_table_name')][$this->text($row, 'referenced_column_name')])) {
+                $needing[substr($table, strlen($prefix))][$name] = true;
             }
         }
 
