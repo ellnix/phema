@@ -136,6 +136,30 @@ foreach (MySql::variants() as $variant) {
         'a wildcard' => ['table:US*', "Schema::create('"],
     ]);
 
+    test("{$variant}: a prefix with capitals keeps hash indexes and the actions keys need", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            $a = MySql::onPrefix($a, 'Pre_');
+            $b = MySql::onPrefix($b, 'Pre_');
+            $maria = $a->isMaria();
+            // MariaDB adds this key only with "no action", keeps a hash index, and needs both looked up by table.
+            $a->statement('create table Pre_parents (id int primary key, code int null, unique by_code (code))');
+            $a->statement('create table Pre_children (id int primary key, code int not null, other int, added timestamp(3) not null default current_timestamp(3), '
+                .'key by_code (code), unique by_other (other)'.($maria ? ' using hash' : '').', '
+                .'constraint child_parent foreign key (code) references Pre_parents (code)'
+                .($maria ? ' on delete no action on update cascade' : '').')');
+
+            [$file] = configuredDump($a);
+
+            expect(str_contains($file, "->onDelete('no action')"))->toBe($maria);
+            expect(str_contains($file, "'hash'"))->toBe($maria);
+
+            configuredLoad($a, $b);
+            $definition = MySql::snapshotOfTable($b, $b->getTablePrefix().'children');
+
+            expect(str_contains($definition, 'USING HASH'))->toBe($maria);
+        });
+    });
+
     test("{$variant}: what cannot be dumped is found under a prefix with capitals", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             $a = MySql::onPrefix($a, 'Pre_');
