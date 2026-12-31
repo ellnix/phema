@@ -438,6 +438,43 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
+    test("{$variant}: a hash unique index of a table with a comment survives a dump and load", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            // MariaDB makes it a btree at the next ALTER, so nothing may follow it. MySQL has no hash index to lose.
+            $a->statement("create table parents (id bigint unsigned primary key, code int null, unique by_code (code) using hash) comment 'hello'");
+
+            [$first, $second] = MySql::roundTrip($a, $b);
+
+            expect($second)->toBe($first)
+                ->and(MySql::snapshotOfTable($b, 'parents'))->toBe(MySql::snapshotOfTable($a, 'parents'));
+        });
+    });
+
+    test("{$variant}: a key that spells its target otherwise ends as the server has it", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            // The server takes the target's spelling, but only from a table that exists.
+            $b->statement('create table parents (id bigint unsigned primary key, Code int null, unique by_code (Code))');
+            $b->statement('create table children (id bigint unsigned primary key, code int null, key ix (code))');
+            $b->statement('alter table children add constraint child_parent foreign key (code) references parents (CODE)');
+
+            inlineLoad($a, function (): void {
+                Schema::create('children', function (Blueprint $table): void {
+                    $table->unsignedBigInteger('id')->primary();
+                    $table->integer('code')->nullable();
+                    $table->index('code', 'ix');
+                    $table->foreign('code', 'child_parent')->references('CODE')->on('parents');
+                });
+                Schema::create('parents', function (Blueprint $table): void {
+                    $table->unsignedBigInteger('id')->primary();
+                    $table->integer('Code')->nullable();
+                    $table->unique('Code', 'by_code');
+                });
+            });
+
+            expect(MySql::snapshotOfTable($a, 'children'))->toBe(MySql::snapshotOfTable($b, 'children'));
+        });
+    });
+
     test("{$variant}: an index written in an unknown way stops the load", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             $a->setSchemaGrammar(new class($a) extends MySqlGrammar

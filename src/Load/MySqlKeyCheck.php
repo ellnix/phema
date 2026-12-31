@@ -50,8 +50,7 @@ final readonly class MySqlKeyCheck
     {
         return in_array($connection->scalar('select @@lower_case_table_names', [], false), [0, '0'], true)
             ? fn (string $name): string => $name
-            // One letter for one letter, as the server does it: "İ" gives "i".
-            : fn (string $name): string => mb_convert_case($name, MB_CASE_LOWER_SIMPLE, 'UTF-8');
+            : self::lower(...);
     }
 
     public static function keeps(PendingKey $key): bool
@@ -65,9 +64,11 @@ final readonly class MySqlKeyCheck
     }
 
     /**
-     * A key that lists no index of its target, or that MariaDB may refuse for
-     * what it cascades into, is added once more with the checks on, and the
-     * server's answer stands: it depends on the version and the sql_mode.
+     * A key is added once more with the checks on, and the server's answer
+     * stands, where it lists no index of its target, where MariaDB may refuse it
+     * for what it cascades into (which depends on the version and the sql_mode),
+     * and where it spells a name of its target otherwise: the server takes the
+     * target's spelling only from a table that exists.
      *
      * @return list<string> Why each broken key is broken, empty when none is.
      */
@@ -101,9 +102,15 @@ final readonly class MySqlKeyCheck
         $fold = self::folder($this->connection);
         $listed = [];
 
-        foreach (self::rows($this->connection, 'select table_name as t, constraint_name as n, unique_constraint_name as u from information_schema.referential_constraints where constraint_schema = database()') as $row) {
+        $cascades = [];
+
+        foreach (self::rows($this->connection, 'select table_name as t, constraint_name as n, unique_constraint_name as u, update_rule as r from information_schema.referential_constraints where constraint_schema = database()') as $row) {
             // Empty where PDO is told to fetch NULL as a string.
             $listed[$fold("{$row['t']}.{$row['n']}")] = ($row['u'] ?? '') !== '';
+
+            if ($row['r'] === 'CASCADE') {
+                $cascades[$fold("{$row['t']}.{$row['n']}")] = true;
+            }
         }
 
         $engines = [];
@@ -112,12 +119,7 @@ final readonly class MySqlKeyCheck
             $engines[$fold((string) $row['t'])] = strtolower((string) $row['e']);
         }
 
-        $maria = $this->connection instanceof MySqlConnection && $this->connection->isMaria();
-        $cascading = [];
-
-        foreach ($maria ? $this->cascadingFromNotNullToNullable($fold) : [] as $id) {
-            $cascading[$id] = true;
-        }
+        $unlike = $this->unlikeTheirColumns($fold, $cascades);
 
         $doubtful = [];
         $missing = [];
@@ -130,7 +132,7 @@ final readonly class MySqlKeyCheck
                 if (in_array($engines[$fold($prefix.$key->table)] ?? 'innodb', ['', 'innodb'], true)) {
                     $missing[] = "[{$key->table}.{$key->name()}]: the server lists no such key";
                 }
-            } elseif (! $listed[$id] || isset($cascading[$id])) {
+            } elseif (! $listed[$id] || isset($unlike[$id])) {
                 $doubtful[] = $key;
             }
         }
@@ -139,47 +141,55 @@ final readonly class MySqlKeyCheck
     }
 
     /**
-     * MariaDB may refuse a key that updates a column that may not be null from
-     * one that may, but takes it in a create statement with the checks off and
-     * lists it like any other. MySQL adds it either way.
+     * The keys that do not agree with the columns they end at: a name spelt
+     * otherwise, or, on MariaDB, an update that cascades from a column that may
+     * not be null into one that may. It takes such a key in a create statement
+     * with the checks off and lists it like any other. MySQL adds it either way.
      *
      * @param  Closure(string): string  $fold
-     * @return list<string> Those of the current database, as "table.name".
+     * @param  array<string, true>  $cascades  Those that cascade updates.
+     * @return array<string, true> By "table.name", in the current database.
      */
-    private function cascadingFromNotNullToNullable(Closure $fold): array
+    private function unlikeTheirColumns(Closure $fold, array $cascades): array
     {
-        $rows = self::rows(
-            $this->connection,
-            'select k.table_name as t, k.constraint_name as n, k.column_name as c, '
-            .'k.referenced_table_name as rt, k.referenced_column_name as rc from information_schema.key_column_usage k '
-            .'join information_schema.referential_constraints r on r.constraint_schema = k.constraint_schema '
-            .'and r.table_name = k.table_name and r.constraint_name = k.constraint_name '
-            .'where k.table_schema = database() and r.constraint_schema = database() and r.update_rule = ?',
-            ['CASCADE'],
-        );
-
-        if ($rows === []) {
-            return [];
-        }
-
-        // Read apart from the keys: a join would open every table of the server.
         // Column names are compared without case on every server.
-        $at = fn (?string $table, ?string $column): string => $fold((string) $table).'.'.mb_strtolower((string) $column);
-        $nullable = [];
+        $at = fn (?string $table, ?string $column): string => $fold((string) $table).'.'.self::lower((string) $column);
+        $columns = [];
 
         foreach (self::rows($this->connection, 'select table_name as t, column_name as c, is_nullable as n from information_schema.columns where table_schema = database()') as $column) {
-            $nullable[$at($column['t'], $column['c'])] = $column['n'] === 'YES';
+            $columns[$at($column['t'], $column['c'])] = $column;
         }
 
-        $keys = [];
+        $maria = $this->connection instanceof MySqlConnection && $this->connection->isMaria();
+        $unlike = [];
+        $rows = self::rows(
+            $this->connection,
+            'select table_name as t, constraint_name as n, column_name as c, referenced_table_name as rt, referenced_column_name as rc '
+            .'from information_schema.key_column_usage where table_schema = database() and referenced_table_schema = database()',
+        );
 
         foreach ($rows as $row) {
-            if (! ($nullable[$at($row['t'], $row['c'])] ?? true) && ($nullable[$at($row['rt'], $row['rc'])] ?? false)) {
-                $keys[] = $fold("{$row['t']}.{$row['n']}");
+            $id = $fold("{$row['t']}.{$row['n']}");
+            $from = $columns[$at($row['t'], $row['c'])] ?? null;
+            $into = $columns[$at($row['rt'], $row['rc'])] ?? null;
+
+            if ($into === null) {
+                continue;
+            }
+
+            if ($into['t'] !== $row['rt'] || $into['c'] !== $row['rc']
+                || ($maria && isset($cascades[$id]) && ($from['n'] ?? null) === 'NO' && $into['n'] === 'YES')) {
+                $unlike[$id] = true;
             }
         }
 
-        return $keys;
+        return $unlike;
+    }
+
+    /** One letter for one letter, as the server does it: "İ" gives "i". */
+    private static function lower(string $name): string
+    {
+        return mb_convert_case($name, MB_CASE_LOWER_SIMPLE, 'UTF-8');
     }
 
     /**
