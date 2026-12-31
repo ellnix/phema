@@ -74,12 +74,13 @@ foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
         });
     });
 
-    test("{$engine}: the migrations table is the configured one, with its prefix, on the named connection", function () use ($engine) {
-        SetupApp::run($engine, function (SetupApp $app): void {
-            $database = $app->database('a', ['prefix' => 'app_']);
+    // Some MySQL and MariaDB servers, lower_case_table_names, give the names back in small letters.
+    test("{$engine}: the migrations table is the configured one, with its prefix, on the named connection", function (string $prefix, string $table) use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($prefix, $table): void {
+            $database = $app->database('a', ['prefix' => $prefix]);
             $default = $app->database('b');
             $app->default($default);
-            config(['database.migrations' => ['table' => 'applied']]);
+            config(['database.migrations' => ['table' => $table]]);
             SetupApp::precious($database);
             // Neither the default connection's, nor one by another name, counts.
             migrationsTable($default);
@@ -95,7 +96,7 @@ foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
             expect(SetupApp::schema($database)->hasTable('precious'))->toBeFalse()
                 ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
         });
-    });
+    })->with(['small letters' => ['app_', 'applied'], 'capitals' => ['App_', 'Applied']]);
 
     test("{$engine}: a test run prepares the database once and keeps each test in a transaction", function () use ($engine) {
         SetupApp::run($engine, function (SetupApp $app): void {
