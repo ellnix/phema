@@ -602,6 +602,18 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
+    test("{$variant}: a key between tables PHP would lowercase otherwise can be dumped again", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            $a->statement('create table `Çİ` (id bigint unsigned primary key)');
+            $a->statement('create table `İÇ` (id bigint unsigned primary key, parent_id bigint unsigned null, key by_parent (parent_id), constraint child_parent foreign key (parent_id) references `Çİ` (id))');
+
+            // The dump writes the child first where the names sort that way, before its target exists.
+            [$first, $second] = MySql::roundTrip($a, $b);
+
+            expect($second)->toBe($first);
+        });
+    });
+
     test("{$variant}: a failing table keeps its own error beside a waiting table without keys", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
             expect(fn () => inlineLoad($a, function (): void {
