@@ -8,7 +8,7 @@ use Closure;
 use Illuminate\Database\Connection;
 use PDO;
 use PDOException;
-use RuntimeException;
+use Phema\Load\LoadFailed;
 
 /**
  * A config, a role or a database can set a session up so that what is read or
@@ -123,11 +123,11 @@ final class SessionSettings
         try {
             $set = $pdo->setAttribute($attribute, self::PDO_ATTRIBUTES[$attribute]);
         } catch (PDOException $exception) {
-            throw new RuntimeException($message, 0, $exception);
+            throw LoadFailed::attribute($message, $exception);
         }
 
         if (! $set) {
-            throw new RuntimeException($message);
+            throw LoadFailed::attribute($message);
         }
     }
 

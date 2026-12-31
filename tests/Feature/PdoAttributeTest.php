@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Phema\Load\Loader;
@@ -74,11 +75,56 @@ function configureAttribute(TestDatabase $database, int $attribute, int $value):
 }
 
 /**
+ * Gives the database a PDO that refuses something about the two attributes, on
+ * every connect, as commands such as db:wipe reconnect.
+ *
+ * @param  string  $refuses  "tell" their values, or set them, by "throw" or by returning "false".
+ */
+function refusingPdo(TestDatabase $database, string $refuses, int $attribute, int $value): void
+{
+    DB::extend($database->connection, function (array $config, string $name) use ($refuses, $attribute, $value): Connection {
+        $text = fn (string $key): string => is_scalar($config[$key] ?? null) ? (string) $config[$key] : '';
+        $dsn = $config['driver'] === 'sqlite'
+            ? "sqlite:{$text('database')}"
+            : ($config['driver'] === 'pgsql' ? 'pgsql' : 'mysql').":host={$text('host')};port={$text('port')};dbname={$text('database')}";
+        $pdo = new class($dsn, $text('username'), $text('password')) extends PDO
+        {
+            public string $refuses = '';
+
+            public function getAttribute(int $attribute): mixed
+            {
+                if ($this->refuses === 'tell' && in_array($attribute, [PDO::ATTR_CASE, PDO::ATTR_ORACLE_NULLS], true)) {
+                    throw new PDOException('This driver does not tell that attribute.');
+                }
+
+                return parent::getAttribute($attribute);
+            }
+
+            public function setAttribute(int $attribute, mixed $value): bool
+            {
+                if ($this->refuses !== '' && in_array($attribute, [PDO::ATTR_CASE, PDO::ATTR_ORACLE_NULLS], true)) {
+                    return $this->refuses === 'false' ? false : throw new PDOException('This driver does not set that attribute.');
+                }
+
+                return parent::setAttribute($attribute, $value);
+            }
+        };
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->setAttribute($attribute, $value);
+        $pdo->refuses = $refuses;
+
+        return app(ConnectionFactory::class)->make($config, $name)->setPdo($pdo)->setReadPdo(null);
+    });
+    DB::purge($database->connection);
+}
+
+/**
+ * @param  array<string, mixed>  $options
  * @return array{int, string} The exit code and the output.
  */
-function commandOutput(string $command, TestDatabase $database): array
+function commandOutput(string $command, TestDatabase $database, array $options = []): array
 {
-    $exit = Artisan::call($command, ['--database' => $database->connection]);
+    $exit = Artisan::call($command, ['--database' => $database->connection] + $options);
 
     return [$exit, Artisan::output()];
 }
@@ -121,6 +167,40 @@ foreach ($plan->run as $engine) {
                 ->and(file_get_contents($path))->toBe($file);
         });
     })->with($attributes);
+
+    // Refusing after the wipe would cost the old tables. Artisan::call() throws for an
+    // error that a command does not print itself.
+    it("refuses {$engine} with a PDO that will not set an attribute, before anything changes", function (string $command, bool $quiet, int $attribute, int $value, string $refuses) use ($engine) {
+        withAttributeDatabases($engine, function (TestDatabase $from, TestDatabase $to) use ($command, $quiet, $attribute, $value, $refuses): void {
+            commandOutput('phema:dump', $from);
+            Ddl::run(DB::connection($to->connection), 'create table old (a int)');
+            config(['database.connections.untouched' => config("database.connections.{$to->connection}")]);
+            refusingPdo($to, $refuses, $attribute, $value);
+
+            [$exit, $output] = commandOutput($command, $to, $quiet ? ['--quiet' => true] : []);
+            $output = (string) preg_replace('/\s+/', ' ', $output);
+            $name = $attribute === PDO::ATTR_CASE ? 'PDO::ATTR_CASE' : 'PDO::ATTR_ORACLE_NULLS';
+
+            $schema = DB::connection('untouched')->getSchemaBuilder();
+
+            expect($exit)->toBe(1)
+                ->and(substr_count($output, 'ERROR'))->toBe(1)
+                ->and($output)->toContain("PDO will not change {$name}")
+                ->and(str_contains($output, 'Nothing was dropped.'))->toBe($command === 'phema:setup:fresh')
+                // Without a schema, MySQL and MariaDB list the tables of every database.
+                ->and(array_column($schema->getTables($schema->getCurrentSchemaName()), 'name'))->toBe(['old']);
+
+            DB::purge('untouched');
+        });
+    })->with([
+        'load' => ['phema:load', false],
+        'quiet load' => ['phema:load', true],
+        'setup' => ['phema:setup', false],
+        'setup afresh' => ['phema:setup:fresh', false],
+    ])->with([
+        'empty strings to nulls' => [PDO::ATTR_ORACLE_NULLS, PDO::NULL_EMPTY_STRING],
+        'lower case names' => [PDO::ATTR_CASE, PDO::CASE_LOWER],
+    ])->with(['by throwing' => 'throw', 'by returning false' => 'false']);
 
     // Laravel's migrate runs after the load and may not cope with upper case names; Phema's part has to.
     it("finishes its own part of a {$engine} setup with upper case names", function () use ($engine) {
@@ -286,50 +366,12 @@ it('gives a connection its attributes back after an error', function () use ($pl
 });
 
 if (in_array('sqlite', $plan->run, true)) {
-    /**
-     * Puts a PDO behind the connection that refuses something about the two attributes.
-     *
-     * @param  string  $refuses  "tell" their values, or set them, by "throw" or by returning "false".
-     */
-    function behindRefusingPdo(Connection $connection, string $refuses, int $case): PDO
-    {
-        $path = $connection->getDatabaseName();
-        $pdo = new class("sqlite:{$path}") extends PDO
-        {
-            public string $refuses = '';
-
-            public function getAttribute(int $attribute): mixed
-            {
-                if ($this->refuses === 'tell' && in_array($attribute, [PDO::ATTR_CASE, PDO::ATTR_ORACLE_NULLS], true)) {
-                    throw new PDOException('This driver does not tell that attribute.');
-                }
-
-                return parent::getAttribute($attribute);
-            }
-
-            public function setAttribute(int $attribute, mixed $value): bool
-            {
-                if ($this->refuses !== '' && in_array($attribute, [PDO::ATTR_CASE, PDO::ATTR_ORACLE_NULLS], true)) {
-                    return $this->refuses === 'false' ? false : throw new PDOException('This driver does not set that attribute.');
-                }
-
-                return parent::setAttribute($attribute, $value);
-            }
-        };
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $pdo->setAttribute(PDO::ATTR_CASE, $case);
-        $pdo->refuses = $refuses;
-        $connection->setPdo($pdo)->setReadPdo(null);
-
-        return $pdo;
-    }
-
     it('dumps through a PDO that will not tell its attributes', function () {
         withAttributeDatabases('sqlite', function (TestDatabase $from, TestDatabase $to, string $path): void {
             expect(commandOutput('phema:dump', $from)[0])->toBe(0);
             $file = file_get_contents($path);
             unlink($path);
-            behindRefusingPdo(DB::connection($from->connection), 'tell', PDO::CASE_NATURAL);
+            refusingPdo($from, 'tell', PDO::ATTR_CASE, PDO::CASE_NATURAL);
 
             expect(commandOutput('phema:dump', $from)[0])->toBe(0)
                 ->and(file_get_contents($path))->toBe($file);
@@ -339,13 +381,13 @@ if (in_array('sqlite', $plan->run, true)) {
     // Rows read with other names or values than the server sends could make a wrong file.
     it('stops where PDO shows an altered attribute that it will not set', function (string $refuses) {
         withAttributeDatabases('sqlite', function (TestDatabase $from, TestDatabase $to, string $path) use ($refuses): void {
-            $pdo = behindRefusingPdo(DB::connection($from->connection), $refuses, PDO::CASE_UPPER);
+            refusingPdo($from, $refuses, PDO::ATTR_CASE, PDO::CASE_UPPER);
             [$exit, $output] = commandOutput('phema:dump', $from);
 
             expect($exit)->toBe(1)
                 ->and(preg_replace('/\s+/', ' ', $output))->toContain('PDO::ATTR_CASE')
                 ->and(is_file($path))->toBeFalse()
-                ->and($pdo->getAttribute(PDO::ATTR_CASE))->toBe(PDO::CASE_UPPER);
+                ->and(DB::connection($from->connection)->getPdo()->getAttribute(PDO::ATTR_CASE))->toBe(PDO::CASE_UPPER);
         });
     })->with(['by throwing' => 'throw', 'by returning false' => 'false']);
 }
