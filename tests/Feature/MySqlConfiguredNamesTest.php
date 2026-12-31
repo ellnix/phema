@@ -2,11 +2,14 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Phema\Dump\Dumper;
+use Phema\ServerNames;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\MySql;
 use Phema\Tests\Support\Printed;
@@ -60,6 +63,29 @@ function configuredLoad(MySqlConnection $from, MySqlConnection $to, array $confi
             unlink($path);
         }
     }
+}
+
+/**
+ * Puts a server with this lower_case_table_names behind the same Connection
+ * object, as after a failover: the real one, but for what it says of the setting.
+ */
+function behindServer(MySqlConnection $connection, string $setting): void
+{
+    $config = array_map(fn (mixed $value): string => is_scalar($value) ? (string) $value : '', (array) $connection->getConfig());
+    $dsn = "mysql:host={$config['host']};port={$config['port']};dbname={$config['database']};charset=utf8mb4";
+    $pdo = new class($dsn, $config['username'], $config['password']) extends PDO
+    {
+        public string $setting = '0';
+
+        /** @param  array<array-key, mixed>  $options */
+        public function prepare(string $query, array $options = []): PDOStatement|false
+        {
+            return parent::prepare(str_replace('@@lower_case_table_names', $this->setting, $query), $options);
+        }
+    };
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->setting = $setting;
+    $connection->setPdo($pdo)->setReadPdo(null);
 }
 
 function folds(MySqlConnection $connection): bool
@@ -224,6 +250,70 @@ foreach (MySql::variants() as $variant) {
         });
     });
 
+    test("{$variant}: each dump asks the server it reads how it compares names", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) {
+            $a->statement('create table users (id int primary key)');
+            $path = sys_get_temp_dir().'/'.Engines::databaseName('a').'.names.php';
+            config(['phema.schema_file' => $path, 'phema.ignore' => ['table:Users']]);
+
+            try {
+                foreach (['1' => false, '0' => true] as $setting => $written) {
+                    behindServer($a, (string) $setting);
+                    app(Dumper::class)->dump($a);
+
+                    expect(str_contains((string) file_get_contents($path), "Schema::create('users'"))->toBe($written);
+                }
+            } finally {
+                is_file($path) && unlink($path);
+            }
+        });
+    });
+
+    test("{$variant}: a pretended query says nothing about the server", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) {
+            behindServer($a, '1');
+            $names = new ServerNames($a);
+
+            $a->pretend(fn () => expect($names->folds())->toBeFalse());
+
+            expect($names->folds())->toBeTrue();
+
+            behindServer($a, "'what'");
+
+            expect(fn () => (new ServerNames($a))->folds())->toThrow(LogicException::class);
+        });
+    });
+
+    test("{$variant}: the queries do not grow with the names outside ASCII", function (string $setting, int $lowering) use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) use ($setting, $lowering) {
+            $a = MySql::onPrefix($a, 'pre_');
+            behindServer($a, $setting);
+            $path = sys_get_temp_dir().'/'.Engines::databaseName('a').'.names.php';
+            config(['phema.schema_file' => $path, 'phema.ignore' => ['table:other']]);
+            $sent = [];
+            $a->listen(function (QueryExecuted $query) use (&$sent): void {
+                $sent[] = $query->sql;
+            });
+            $asked = function (string $needle) use (&$sent): int {
+                return count(array_filter($sent, fn (string $sql): bool => str_contains($sql, $needle)));
+            };
+
+            try {
+                foreach (range(1, 8) as $i) {
+                    $a->statement("create table `pre_ä_{$i}` (`é` int primary key)");
+                }
+
+                $sent = [];
+                app(Dumper::class)->dump($a);
+
+                expect((string) file_get_contents($path))->toContain("Schema::create('ä_8'");
+                expect($asked('lower_case_table_names'))->toBe(1)
+                    ->and($asked('utf8mb3_general_ci'))->toBe($lowering);
+            } finally {
+                is_file($path) && unlink($path);
+            }
+        });
+    })->with(['ignoring case' => ['1', 1], 'minding case' => ['0', 0]]);
 }
 
 foreach (Engines::only('mysql', 'mariadb')->skip as $engine => $reason) {

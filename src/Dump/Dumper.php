@@ -32,9 +32,10 @@ final readonly class Dumper
      */
     public function dump(Connection $connection): Translation
     {
-        $database = (new SchemaReader)->read($connection, $this->engines->inspector($connection), $this->migrationsTable());
+        $names = new ServerNames($connection);
+        $database = (new SchemaReader)->read($connection, $this->engines->inspector($connection, $names), $this->migrationsTable(), $names);
         $translation = (new Translator)->translate(
-            $database, $this->engines->typeMap($connection), $this->ignore($connection), $connection->getDriverName(),
+            $database, $this->engines->typeMap($connection), $this->ignore($names), $connection->getDriverName(),
         );
 
         if ($translation->problems !== []) {
@@ -54,7 +55,7 @@ final readonly class Dumper
         return is_string($table) ? $table : 'migrations';
     }
 
-    private function ignore(Connection $connection): Ignore
+    private function ignore(ServerNames $names): Ignore
     {
         $patterns = $this->config->get('phema.ignore', []);
 
@@ -65,8 +66,6 @@ final readonly class Dumper
         // Such a server compares the names in a key without case: tables by its
         // setting, columns, indexes and foreign keys on every server. Only
         // triggers may differ in case alone, and one pattern then matches both.
-        $names = ServerNames::of($connection);
-
         return new Ignore($patterns, $patterns !== [] && $names->folds() ? $names->lower(...) : null);
     }
 }

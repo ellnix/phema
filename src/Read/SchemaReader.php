@@ -27,21 +27,22 @@ final class SchemaReader
     /**
      * @param  string  $migrationsTable  As configured in "database.migrations", without the connection prefix.
      */
-    public function read(Connection $connection, Inspector $inspector, string $migrationsTable): Database
+    public function read(Connection $connection, Inspector $inspector, string $migrationsTable, ?ServerNames $names = null): Database
     {
         if (PdoParser::misreadsPrefix($connection)) {
             throw new RuntimeException('Before PHP 8.4, PDO rewrites a "?" or ":" in the table prefix, which could read another table.');
         }
 
-        return SessionSettings::reading($connection, fn (): Database => $this->readDatabase($connection, $inspector, $migrationsTable));
+        $names ??= new ServerNames($connection);
+
+        return SessionSettings::reading($connection, fn (): Database => $this->readDatabase($connection, $inspector, $migrationsTable, $names));
     }
 
-    private function readDatabase(Connection $connection, Inspector $inspector, string $migrationsTable): Database
+    private function readDatabase(Connection $connection, Inspector $inspector, string $migrationsTable, ServerNames $names): Database
     {
         $schema = $connection->getSchemaBuilder();
         [$current, $others] = $this->schemas($connection);
         $prefix = $connection->getTablePrefix();
-        $names = ServerNames::of($connection);
         $extensionTables = (new ExtensionTables)->in($connection);
 
         $listed = [];
@@ -83,7 +84,7 @@ final class SchemaReader
         $foreignKeyFacts = $inspector->foreignKeyFacts($connection);
         $tableFacts = $inspector->tableFacts($connection);
         $tables = [];
-        $listing = new TableListing($connection);
+        $listing = new TableListing($connection, $names);
 
         $columns = [];
         $keyNames = [];
@@ -106,7 +107,7 @@ final class SchemaReader
             if (isset($columns[$name])) {
                 $reported = $this->reportedKeys($connection, $listing, $name, $columns);
                 $keyNames[$name] = array_column($reported, 'name');
-                $foreignKeys = $this->foreignKeys($connection, $name, (string) $table['schema'], $reported, $indexes, $foreignKeyFacts[$name] ?? [], $problems);
+                $foreignKeys = $this->foreignKeys($names, $name, (string) $table['schema'], $reported, $indexes, $foreignKeyFacts[$name] ?? [], $problems);
             }
 
             $facts = $tableFacts[$name] ?? [];
@@ -343,16 +344,16 @@ final class SchemaReader
      * @param  list<Problem>  $problems
      * @return list<ForeignKey>
      */
-    private function foreignKeys(Connection $connection, string $table, string $current, array $keys, array $indexes, array $facts, array &$problems): array
+    private function foreignKeys(ServerNames $names, string $table, string $current, array $keys, array $indexes, array $facts, array &$problems): array
     {
-        $prefix = $connection->getTablePrefix();
+        $prefix = $names->connection->getTablePrefix();
         $foreignKeys = [];
         $reported = [];
 
         foreach ($keys as $key) {
             $name = $key['name'];
             $references = $key['foreign_columns'];
-            $target = ServerNames::of($connection)->unprefixed($key['foreign_table'], $prefix);
+            $target = $names->unprefixed($key['foreign_table'], $prefix);
             $reason = null;
 
             if ($key['foreign_schema'] !== $current) {

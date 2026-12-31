@@ -24,20 +24,20 @@ final readonly class MySqlKeyCheck
      * @param  list<PendingKey>  $keys  Those a create statement made on this connection.
      */
     public function __construct(
-        private Connection $connection,
+        private ServerNames $names,
         private array $keys,
     ) {}
 
     /**
      * @return list<string> The names of the tables that foreign keys point into, folded.
      */
-    public static function targets(Connection $connection): array
+    public static function targets(ServerNames $names): array
     {
-        $fold = ServerNames::of($connection)->fold(...);
+        $fold = $names->fold(...);
 
         return array_map(
             fn (array $row): string => $fold((string) $row['t']),
-            self::rows($connection, 'select referenced_table_name as t from information_schema.key_column_usage where referenced_table_schema = database()'),
+            self::rows($names->connection, 'select referenced_table_name as t from information_schema.key_column_usage where referenced_table_schema = database()'),
         );
     }
 
@@ -81,13 +81,13 @@ final readonly class MySqlKeyCheck
      */
     private function sorted(): array
     {
-        $prefix = $this->connection->getTablePrefix();
-        $fold = ServerNames::of($this->connection)->fold(...);
+        $prefix = $this->names->connection->getTablePrefix();
+        $fold = $this->names->fold(...);
         $listed = [];
 
         $cascades = [];
 
-        foreach (self::rows($this->connection, 'select table_name as t, constraint_name as n, unique_constraint_name as u, update_rule as r from information_schema.referential_constraints where constraint_schema = database()') as $row) {
+        foreach (self::rows($this->names->connection, 'select table_name as t, constraint_name as n, unique_constraint_name as u, update_rule as r from information_schema.referential_constraints where constraint_schema = database()') as $row) {
             // Empty where PDO is told to fetch NULL as a string.
             $listed[$fold("{$row['t']}.{$row['n']}")] = ($row['u'] ?? '') !== '';
 
@@ -98,7 +98,7 @@ final readonly class MySqlKeyCheck
 
         $engines = [];
 
-        foreach (self::rows($this->connection, 'select table_name as t, engine as e from information_schema.tables where table_schema = database()') as $row) {
+        foreach (self::rows($this->names->connection, 'select table_name as t, engine as e from information_schema.tables where table_schema = database()') as $row) {
             $engines[$fold((string) $row['t'])] = strtolower((string) $row['e']);
         }
 
@@ -135,18 +135,18 @@ final readonly class MySqlKeyCheck
      */
     private function unlikeTheirColumns(Closure $fold, array $cascades): array
     {
-        $lower = ServerNames::of($this->connection)->lower(...);
+        $lower = $this->names->lower(...);
         $at = fn (?string $table, ?string $column): string => $fold((string) $table).'.'.$lower((string) $column);
         $columns = [];
 
-        foreach (self::rows($this->connection, 'select table_name as t, column_name as c, is_nullable as n from information_schema.columns where table_schema = database()') as $column) {
+        foreach (self::rows($this->names->connection, 'select table_name as t, column_name as c, is_nullable as n from information_schema.columns where table_schema = database()') as $column) {
             $columns[$at($column['t'], $column['c'])] = $column;
         }
 
-        $maria = $this->connection instanceof MySqlConnection && $this->connection->isMaria();
+        $maria = $this->names->connection instanceof MySqlConnection && $this->names->connection->isMaria();
         $unlike = [];
         $rows = self::rows(
-            $this->connection,
+            $this->names->connection,
             'select table_name as t, constraint_name as n, column_name as c, referenced_table_name as rt, referenced_column_name as rc '
             .'from information_schema.key_column_usage where table_schema = database() and referenced_table_schema = database()',
         );

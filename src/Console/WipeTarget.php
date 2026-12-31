@@ -154,7 +154,7 @@ final readonly class WipeTarget
         // Laravel drops the MySQL tables of the configured name, wherever the endpoint leads.
         if (in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true) && strcasecmp($configured, $database) !== 0
             // strcasecmp() knows only ASCII.
-            && ! ServerNames::of($this->connection)->same($configured, $database)) {
+            && ! (new ServerNames($this->connection))->same($configured, $database)) {
             return "The [{$this->name}] connection is configured for [{$configured}] but connected to [{$database}].";
         }
 

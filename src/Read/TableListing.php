@@ -96,13 +96,18 @@ final class TableListing
         from pragma_foreign_key_list(?, 'main') order by id, seq
         SQL;
 
-    /** @var ?array<array-key, list<array<string, mixed>>> By the table's name in the database. */
+    /** @var ?array<array-key, list<array<string, mixed>>> By the table's name, folded as the server does. */
     private ?array $columns = null;
 
-    /** @var ?array<array-key, list<array{row: array<string, mixed>, columns: list<string>, foreign_columns: list<string>}>> By the table's name in the database. */
+    /** @var ?array<array-key, list<array{row: array<string, mixed>, columns: list<string>, foreign_columns: list<string>}>> By the table's name, folded as the server does. */
     private ?array $foreignKeys = null;
 
-    public function __construct(private readonly Connection $connection) {}
+    private readonly ServerNames $names;
+
+    public function __construct(private readonly Connection $connection, ?ServerNames $names = null)
+    {
+        $this->names = $names ?? new ServerNames($connection);
+    }
 
     /**
      * @param  string  $table  Without the connection prefix.
@@ -120,7 +125,7 @@ final class TableListing
             return $this->connection->getSchemaBuilder()->getColumns($table);
         }
 
-        return $this->connection->getPostProcessor()->processColumns($this->rowsOf($this->columns, $table));
+        return $this->connection->getPostProcessor()->processColumns($this->columns[$this->key($table)] ?? []);
     }
 
     /**
@@ -142,7 +147,7 @@ final class TableListing
         } elseif ($this->foreignKeys === null) {
             return $this->connection->getSchemaBuilder()->getForeignKeys($table);
         } else {
-            $keys = $this->rowsOf($this->foreignKeys, $table);
+            $keys = $this->foreignKeys[$this->key($table)] ?? [];
         }
 
         // The processor gets no lists to split: the names replace what it makes of them.
@@ -154,29 +159,13 @@ final class TableListing
     }
 
     /**
-     * @template TRow
+     * The server need not spell the prefix as the config does.
      *
-     * @param  array<array-key, list<TRow>>  $tables  By name in the database.
      * @param  string  $table  Without the connection prefix.
-     * @return list<TRow>
      */
-    private function rowsOf(array $tables, string $table): array
+    private function key(string $table): string
     {
-        $name = $this->connection->getTablePrefix().$table;
-        $names = ServerNames::of($this->connection);
-
-        if (isset($tables[$name]) || ! $names->folds()) {
-            return $tables[$name] ?? [];
-        }
-
-        // The server need not spell the prefix as the config does.
-        foreach ($tables as $reported => $rows) {
-            if ($names->same((string) $reported, $name)) {
-                return $rows;
-            }
-        }
-
-        return [];
+        return $this->names->fold($this->connection->getTablePrefix().$table);
     }
 
     /**
@@ -298,7 +287,7 @@ final class TableListing
 
         foreach ($this->connection->selectFromWriteConnection($query) as $row) {
             $attributes = $this->attributes($row);
-            $tables[$this->text($attributes, 'phema_table')][] = $attributes;
+            $tables[$this->names->fold($this->text($attributes, 'phema_table'))][] = $attributes;
         }
 
         return $tables;

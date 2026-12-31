@@ -6,6 +6,7 @@ namespace Phema\Load;
 
 use Illuminate\Database\Connection;
 use Phema\ServerNames;
+use WeakMap;
 
 /**
  * What one load still has to add, verify and put back once its tables are made.
@@ -21,6 +22,16 @@ final class PendingKeys
     /** @var array<string, array<string, true>> The awaited tables, by connection. */
     private array $awaited = [];
 
+    /** @var ?WeakMap<Connection, ServerNames> */
+    private ?WeakMap $names = null;
+
+    public function names(Connection $connection): ServerNames
+    {
+        $this->names ??= new WeakMap;
+
+        return $this->names[$connection] ??= new ServerNames($connection);
+    }
+
     /**
      * Whether a key of a table that was there before the load names this one.
      * Asked first before the load creates anything on the connection, so that
@@ -30,8 +41,8 @@ final class PendingKeys
     {
         $name = (string) $connection->getName();
 
-        $this->awaited[$name] ??= array_fill_keys(MySqlKeyCheck::targets($connection), true);
+        $this->awaited[$name] ??= array_fill_keys(MySqlKeyCheck::targets($this->names($connection)), true);
 
-        return isset($this->awaited[$name][ServerNames::of($connection)->fold($connection->getTablePrefix().$table)]);
+        return isset($this->awaited[$name][$this->names($connection)->fold($connection->getTablePrefix().$table)]);
     }
 }
