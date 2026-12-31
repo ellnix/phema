@@ -115,8 +115,9 @@ final readonly class PrepareTestDatabase
             "Phema could not prepare the test database: [{$database}] on the [{$name}] connection has tables "
             .'['.implode(', ', array_slice($tables, 0, 5)).(count($tables) > 5 ? ', ...' : '').'] but no migrations table, '
             .'so it may not be a test database. Nothing was dropped; migrate:fresh would keep these tables too. '
-            ."If it is the test database, for example after a preparation that failed half way, run \"php artisan phema:setup:fresh --database={$name}\" "
-            .'against it by hand, or for parallel testing add --recreate-databases once.'
+            ."If it is the test database, for example after a preparation that failed half way, clear it with \"php artisan phema:setup:fresh --database={$name}\". "
+            .'A command run by hand does not read phpunit.xml: give it the test settings, for example with --env=testing, '
+            .'and check the database it names, since outside production it does not ask. For parallel testing, add --recreate-databases once instead.'
         );
     }
 
