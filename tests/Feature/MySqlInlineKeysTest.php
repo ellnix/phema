@@ -435,32 +435,6 @@ foreach (MySql::variants() as $variant) {
         'dropped' => [fn () => Schema::drop('children')],
     ]);
 
-    test("{$variant}: a table with a hash index ends as with each index added by itself", function () use ($variant) {
-        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
-            // MariaDB forgets "using hash" at the next ALTER, and no key can use an index that keeps it.
-            $b->statement('create table parents (id bigint unsigned primary key)');
-            $b->statement('create table children (id bigint unsigned primary key, parent_id bigint unsigned null)');
-            $b->statement('alter table children add unique by_parent using hash(parent_id)');
-            $b->statement('alter table children add unique by_id(id, parent_id)');
-            $b->statement('alter table children add constraint child_parent foreign key (parent_id) references parents (id)');
-
-            inlineLoad($a, function (): void {
-                Schema::create('children', function (Blueprint $table): void {
-                    $table->unsignedBigInteger('id')->primary();
-                    $table->unsignedBigInteger('parent_id')->nullable();
-                    $table->unique('parent_id', 'by_parent', 'hash');
-                    $table->unique(['id', 'parent_id'], 'by_id');
-                    $table->foreign('parent_id', 'child_parent')->references('id')->on('parents');
-                });
-                Schema::create('parents', function (Blueprint $table): void {
-                    $table->unsignedBigInteger('id')->primary();
-                });
-            });
-
-            expect(MySql::snapshotOfTable($a, 'children'))->toBe(MySql::snapshotOfTable($b, 'children'));
-        });
-    });
-
     test("{$variant}: a hash unique index of a table with a comment survives a dump and load", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
             // MariaDB makes it a btree at the next ALTER, so nothing may follow it. MySQL has no hash index to lose.
@@ -882,6 +856,74 @@ foreach (Engines::only('mysql')->run as $engine) {
 
 foreach (Engines::only('mariadb')->run as $engine) {
     foreach (['mariadb', 'maria-on-mysql'] as $variant) {
+        test("{$variant}: a key that only a hash index could serve fails the load and stays", function (bool $checks) use ($variant) {
+            MySql::onDatabases($variant, function (MySqlConnection $a) use ($checks) {
+                $a->statement('set session foreign_key_checks = '.($checks ? 1 : 0));
+
+                expect(fn () => inlineLoad($a, function (): void {
+                    inlineParents();
+                    Schema::create('children', function (Blueprint $table): void {
+                        $table->id();
+                        $table->unsignedBigInteger('parent_id');
+                        $table->unique('parent_id', 'by_parent', 'hash');
+                        $table->foreign('parent_id', 'child_parent')->references('id')->on('parents');
+                    });
+                }, ['2024_01_01_000000_keys']))->toThrow(LoadFailed::class, 'unique indexes [by_parent] of table [children] "using hash"');
+
+                // With the checks off, the server would drop the key to make the index.
+                expect(inlineKeys($a))->toBe(['children.child_parent>parents'])
+                    ->and(Schema::connection($a->getName())->hasTable('migrations'))->toBeFalse()
+                    ->and(inlineChecks($a))->toBe($checks ? 1 : 0);
+            });
+        })->with(['checks on' => true, 'checks off' => false]);
+
+        test("{$variant}: a key that references a column with only a hash index fails the load", function (bool $childFirst, bool $later) use ($variant) {
+            MySql::onDatabases($variant, function (MySqlConnection $a) use ($childFirst, $later) {
+                $parent = fn () => Schema::create('parents', function (Blueprint $table) use ($later): void {
+                    $table->id();
+                    $table->integer('code');
+                    $table->integer('other');
+                    $table->unique('code', 'by_code', 'hash');
+
+                    // A later index makes a btree of the hash for a while, so that the key can be added.
+                    if ($later) {
+                        $table->index('other', 'by_other');
+                    }
+                });
+                $child = fn () => Schema::create('children', function (Blueprint $table): void {
+                    $table->id();
+                    $table->integer('code');
+                    $table->index('code', 'ix');
+                    $table->foreign('code', 'child_parent')->references('code')->on('parents');
+                });
+
+                expect(fn () => inlineLoad($a, function () use ($childFirst, $parent, $child): void {
+                    foreach ($childFirst ? [$child, $parent] : [$parent, $child] as $create) {
+                        $create();
+                    }
+                }, ['2024_01_01_000000_keys']))->toThrow(LoadFailed::class);
+
+                expect(Schema::connection($a->getName())->hasTable('migrations'))->toBeFalse()
+                    ->and(inlineChecks($a))->toBe(1);
+            });
+        })->with(['child first' => true, 'parent first' => false])->with(['hash last' => false, 'an index after the hash' => true]);
+
+        test("{$variant}: hash indexes with a lock of their own are restored too", function () use ($variant) {
+            MySql::onDatabases($variant, function (MySqlConnection $a) {
+                inlineLoad($a, function (): void {
+                    Schema::create('children', function (Blueprint $table): void {
+                        $table->id();
+                        $table->integer('x');
+                        $table->integer('y');
+                        $table->unique('x', 'ux', 'hash')->lock('default');
+                        $table->unique('y', 'uy', 'hash')->lock('default');
+                    });
+                });
+
+                expect(substr_count(MySql::snapshotOfTable($a, 'children'), 'USING HASH'))->toBe(2);
+            });
+        });
+
         test("{$variant}: cascading into a column that may be null is refused as before", function (string $column, string $referenced) use ($variant) {
             MySql::onDatabases($variant, function (MySqlConnection $a) use ($column, $referenced) {
                 expect(fn () => inlineLoad($a, inlineCascade($column, $referenced)))

@@ -81,6 +81,7 @@ final class SchemaReader
         $foreignKeyFacts = $inspector->foreignKeyFacts($connection);
         $tableFacts = $inspector->tableFacts($connection);
         $tables = [];
+        $listing = new TableListing($connection);
 
         $columns = [];
         $keyNames = [];
@@ -92,7 +93,7 @@ final class SchemaReader
             if ($this->unreadable($connection, $name)) {
                 $skipped[] = $name;
             } else {
-                $columns[$name] = $this->columns($connection, $name, $columnFacts[$name] ?? [], $problems);
+                $columns[$name] = $this->columns($listing, $name, $columnFacts[$name] ?? [], $problems);
             }
         }
 
@@ -101,7 +102,7 @@ final class SchemaReader
             $foreignKeys = [];
 
             if (isset($columns[$name])) {
-                $reported = $this->reportedKeys($connection, $name, $columns);
+                $reported = $this->reportedKeys($connection, $listing, $name, $columns);
                 $keyNames[$name] = array_column($reported, 'name');
                 $foreignKeys = $this->foreignKeys($connection, $name, (string) $table['schema'], $reported, $indexes, $foreignKeyFacts[$name] ?? [], $problems);
             }
@@ -232,11 +233,11 @@ final class SchemaReader
      * @param  list<Problem>  $problems
      * @return list<Column>
      */
-    private function columns(Connection $connection, string $table, array $facts, array &$problems): array
+    private function columns(TableListing $listing, string $table, array $facts, array &$problems): array
     {
         $columns = [];
 
-        foreach ($connection->getSchemaBuilder()->getColumns($table) as $column) {
+        foreach ($listing->columns($table) as $column) {
             $name = $column['name'];
             $fact = $facts[$name] ?? [];
             $generation = $column['generation'];
@@ -282,9 +283,9 @@ final class SchemaReader
      * @param  array<array-key, list<Column>>  $columns  Of every table that was read.
      * @return list<array{name: ?string, columns: list<string>, foreign_schema: ?string, foreign_table: string, foreign_columns: list<string>, on_update: ?string, on_delete: ?string}>
      */
-    private function reportedKeys(Connection $connection, string $table, array $columns): array
+    private function reportedKeys(Connection $connection, TableListing $listing, string $table, array $columns): array
     {
-        $keys = $connection->getSchemaBuilder()->getForeignKeys($table);
+        $keys = $listing->foreignKeys($table);
         $sqlite = $connection->getDriverName() === 'sqlite';
         $prefix = $connection->getTablePrefix();
         $tables = array_map(fn (int|string $name): string => $prefix.$name, array_keys($columns));

@@ -16,6 +16,7 @@ use Phema\Model\Problem;
 use Phema\SessionSettings;
 use RuntimeException;
 use UnexpectedValueException;
+use WeakMap;
 
 /**
  * Reads MySQL and MariaDB catalogs. What a server reports depends on the server,
@@ -38,6 +39,23 @@ final class MySqlInspector implements Inspector
     private const array ENGINES = ['innodb', 'myisam', 'memory', 'csv', 'archive', 'blackhole', 'aria'];
 
     private const string QUOTED = "/^'(?:[^'\\\\]|''|\\\\.)*'$/s";
+
+    /**
+     * What has been read, by connection and query: the public methods need much
+     * of the same, and each query is a round trip.
+     *
+     * @var WeakMap<Connection, array<string, list<Row>>>
+     */
+    private WeakMap $read;
+
+    /** @var WeakMap<Connection, array<string, MySqlDefinition>> By table name without the prefix. */
+    private WeakMap $definitions;
+
+    public function __construct()
+    {
+        $this->read = new WeakMap;
+        $this->definitions = new WeakMap;
+    }
 
     public function indexes(Connection $connection): array
     {
@@ -114,20 +132,76 @@ final class MySqlInspector implements Inspector
     }
 
     /**
-     * @return array<string, array<string, array{onUpdate: 'cascade'|'restrict'|'set null'|'set default'|null, onDelete: 'cascade'|'restrict'|'set null'|'set default'|null}>>
+     * @return array<string, array<string, array{onUpdate: 'cascade'|'restrict'|'set null'|'set default'|null, onDelete: 'cascade'|'restrict'|'set null'|'set default'|'no action'|null}>>
      */
     private function readForeignKeyFacts(MySqlConnection $connection): array
     {
         $facts = [];
+        $maria = $connection->isMaria();
+        $keys = $this->foreignKeys($connection, $this->baseTables($connection));
 
-        foreach ($this->foreignKeys($connection, $this->baseTables($connection)) as $row) {
-            $facts[$this->text($row, 'table_name')][$this->text($row, 'name')] = [
-                'onUpdate' => $this->action($this->text($row, 'update_rule'), $connection->isMaria()),
-                'onDelete' => $this->action($this->text($row, 'delete_rule'), $connection->isMaria()),
+        $needing = $maria ? $this->keysThatNeedNoAction($connection, $keys) : [];
+
+        foreach ($keys as $row) {
+            ['table_name' => $table, 'name' => $name] = ['table_name' => $this->text($row, 'table_name'), 'name' => $this->text($row, 'name')];
+            $facts[$table][$name] = [
+                'onUpdate' => $this->action($this->text($row, 'update_rule'), $maria),
+                'onDelete' => isset($needing[$table][$name]) ? 'no action' : $this->action($this->text($row, 'delete_rule'), $maria),
             ];
         }
 
         return $facts;
+    }
+
+    /**
+     * In strict mode MariaDB adds a key that cascades updates from a column that
+     * may not be null into one that may only with "on delete no action" (or
+     * cascade). That and "restrict" act alike, and it may report either word for
+     * the other, so the columns decide.
+     *
+     * @param  list<Row>  $keys
+     * @return array<string, array<string, true>> By table, without prefix, then constraint name.
+     */
+    private function keysThatNeedNoAction(MySqlConnection $connection, array $keys): array
+    {
+        $prefix = $connection->getTablePrefix();
+        $candidates = [];
+
+        foreach ($keys as $row) {
+            if ($this->text($row, 'update_rule') === 'CASCADE' && in_array($this->text($row, 'delete_rule'), ['RESTRICT', 'NO ACTION'], true)) {
+                $candidates[$prefix.$this->text($row, 'table_name')][$this->text($row, 'name')] = true;
+            }
+        }
+
+        if ($candidates === []) {
+            return [];
+        }
+
+        // Names are compared as spelt: a key that spells a column otherwise fails the dump.
+        $nullable = [];
+
+        foreach ($this->select($connection,
+            'select table_name as table_name, column_name as name from information_schema.columns '
+            .'where table_schema = ? and is_nullable = ?', ['YES']) as $row) {
+            $nullable[$this->text($row, 'table_name')][$this->text($row, 'name')] = true;
+        }
+
+        $needing = [];
+
+        foreach ($this->select($connection,
+            'select table_name as table_name, constraint_name as name, column_name as column_name, '
+            .'referenced_table_name as referenced_table_name, referenced_column_name as referenced_column_name '
+            .'from information_schema.key_column_usage where table_schema = ? and referenced_table_name is not null') as $row) {
+            ['table_name' => $table, 'name' => $name] = ['table_name' => $this->text($row, 'table_name'), 'name' => $this->text($row, 'name')];
+
+            if (isset($candidates[$table][$name])
+                && ! isset($nullable[$table][$this->text($row, 'column_name')])
+                && isset($nullable[$this->text($row, 'referenced_table_name')][$this->text($row, 'referenced_column_name')])) {
+                $needing[substr($table, strlen($prefix))][$name] = true;
+            }
+        }
+
+        return $needing;
     }
 
     /**
@@ -409,7 +483,8 @@ final class MySqlInspector implements Inspector
         $connection->statement("set session {$variable} = on");
 
         try {
-            $all = $this->columns($connection, $tables);
+            // The same queries answer differently now, so nothing remembered may be used.
+            $all = (new self)->columns($connection, $tables);
         } finally {
             $connection->statement("set session {$variable} = off");
         }
@@ -1155,9 +1230,15 @@ final class MySqlInspector implements Inspector
 
     private function definition(MySqlConnection $connection, string $table): MySqlDefinition
     {
-        $row = $this->selectNaming($connection, "show create table {$this->qualified($connection, $table)}");
+        $definitions = $this->definitions[$connection] ?? [];
 
-        return new MySqlDefinition($this->text($row, 'create table'));
+        if (! isset($definitions[$table])) {
+            $row = $this->selectNaming($connection, "show create table {$this->qualified($connection, $table)}");
+            $definitions[$table] = new MySqlDefinition($this->text($row, 'create table'));
+            $this->definitions[$connection] = $definitions;
+        }
+
+        return $definitions[$table];
     }
 
     private function qualified(MySqlConnection $connection, string $table): string
@@ -1301,7 +1382,7 @@ final class MySqlInspector implements Inspector
         }
 
         return SessionSettings::reading($connection, function () use ($connection, $read): mixed {
-            $mode = $this->text($this->select($connection, 'select @@session.sql_mode as mode', scoped: false)[0], 'mode');
+            $mode = $this->text($this->fetch($connection, 'select @@session.sql_mode as mode')[0], 'mode');
             $connection->statement("set session sql_mode = ''");
 
             try {
@@ -1354,6 +1435,8 @@ final class MySqlInspector implements Inspector
     }
 
     /**
+     * A query is sent once.
+     *
      * @param  list<string>  $bindings  After the schema, which comes first when scoped.
      * @return list<Row> With lower-case keys.
      */
@@ -1363,6 +1446,23 @@ final class MySqlInspector implements Inspector
             array_unshift($bindings, $this->schema($connection));
         }
 
+        $key = implode("\0", [$sql, ...$bindings]);
+        $read = $this->read[$connection] ?? [];
+
+        if (! isset($read[$key])) {
+            $read[$key] = $this->fetch($connection, $sql, $bindings);
+            $this->read[$connection] = $read;
+        }
+
+        return $read[$key];
+    }
+
+    /**
+     * @param  list<string>  $bindings
+     * @return list<Row> With lower-case keys.
+     */
+    private function fetch(MySqlConnection $connection, string $sql, array $bindings = []): array
+    {
         $rows = [];
 
         foreach ($connection->selectFromWriteConnection($sql, $bindings) as $row) {

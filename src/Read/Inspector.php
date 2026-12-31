@@ -23,6 +23,8 @@ use Phema\Model\Problem;
  * - objects owned by an extension are left out;
  * - a failed catalog query throws, and is never taken to mean "not present".
  *
+ * An instance serves one dump: it may remember what it has read.
+ *
  * The three *Facts() methods correct what Laravel reports, all by one rule: a
  * key that is present replaces Laravel's value, also when it is null, and an
  * absent key leaves it alone. A value is in the form its model documents.
@@ -72,9 +74,10 @@ interface Inspector
      * reports an unwritten action as "restrict", and can report "restrict" as
      * "no action" for a key added while foreign key checks were off. InnoDB
      * treats the two alike, so there the MySQL inspector supplies "onUpdate"
-     * and "onDelete" for every key, with null for both. On MySQL "restrict"
-     * is what was written and stands. The inspector tells the servers apart
-     * with $connection->isMaria(), since MariaDB can be behind the mysql
+     * and "onDelete" for every key, with null for both, except "no action" on
+     * delete where the server could not add the key without it. On MySQL
+     * "restrict" is what was written and stands. The inspector tells the servers
+     * apart with $connection->isMaria(), since MariaDB can be behind the mysql
      * driver.
      *
      * @return array<string, array<string, array{
