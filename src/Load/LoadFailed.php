@@ -58,6 +58,18 @@ final class LoadFailed extends RuntimeException
         return new self($reason, $advice, $previous);
     }
 
+    /**
+     * @param  list<string>  $failures  One for each key, naming its table and it.
+     */
+    public static function forForeignKeys(array $failures): self
+    {
+        return new self(
+            'Phema could not verify these foreign keys: '.implode('; ', $failures).'. '
+            .'The tables were created and stay, and no migrations were recorded.',
+            'phema:setup:fresh drops every table; use it to start over only if that is acceptable.',
+        );
+    }
+
     public static function forMigrations(string $driver, Throwable $previous): self
     {
         $reason = "Phema could not record the migration names: {$previous->getMessage()}";

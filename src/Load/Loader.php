@@ -42,7 +42,7 @@ final readonly class Loader
         /** @var array{concrete: Closure|string, shared: bool}|null $previousBinding */
         $previousBinding = $container->getBindings()[Blueprint::class] ?? null;
         $container->bind(Blueprint::class, LoadBlueprint::class);
-        $outerDeferred = LoadBlueprint::suspendDeferred();
+        $outerKeys = LoadBlueprint::suspendPending();
         $name = $connection->getNameWithReadWriteType();
 
         try {
@@ -52,7 +52,7 @@ final readonly class Loader
 
                 $load = function () use ($connection, $schema): void {
                     $schema->definition();
-                    LoadBlueprint::buildDeferred();
+                    LoadBlueprint::finishKeys();
                     $this->recordMigrations($connection, $schema);
                 };
 
@@ -65,7 +65,7 @@ final readonly class Loader
                 });
             });
         } finally {
-            LoadBlueprint::restoreDeferred($outerDeferred);
+            LoadBlueprint::restorePending($outerKeys);
 
             if ($previousBinding === null) {
                 $container->offsetUnset(Blueprint::class);

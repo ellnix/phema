@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Loading into MySQL and MariaDB is faster: each table is created together with its indexes and, where they have an index to use, its foreign keys. A file as `phema:dump` writes it loads into the same structure as before. A foreign key that cannot be verified after all tables exist fails the load, which then records no migrations.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
