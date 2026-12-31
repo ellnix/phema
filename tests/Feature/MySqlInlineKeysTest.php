@@ -88,6 +88,27 @@ function inlineCascade(string $column, string $referenced): Closure
     };
 }
 
+/** A table that was there, with a key that waits for a column of another type. */
+function inlineOrphan(MySqlConnection $connection, string $target): void
+{
+    $connection->statement('set session foreign_key_checks = 0');
+    $connection->statement("create table orphans (id int primary key, parent_id varchar(20), constraint orphan_parent foreign key (parent_id) references {$target} (id))");
+    $connection->statement('set session foreign_key_checks = 1');
+}
+
+/** A table whose own key would take it into one create statement. */
+function inlineSelfKeyed(string $name): Closure
+{
+    return function () use ($name): void {
+        Schema::create($name, function (Blueprint $table) use ($name): void {
+            $table->id();
+            $table->unsignedBigInteger('older_id')->nullable();
+            $table->index('older_id', 'by_older');
+            $table->foreign('older_id', 'parent_older')->references('id')->on($name);
+        });
+    };
+}
+
 function inlineParents(): void
 {
     Schema::create('parents', function (Blueprint $table): void {
@@ -767,6 +788,66 @@ foreach (MySql::variants() as $variant) {
                 ->and(inlineKeys($a))->toHaveCount(1);
         });
     })->with(['index', 'key']);
+
+    test("{$variant}: a waiting key of the wrong type is found with a table prefix", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a) {
+            $prefixed = MySql::onPrefix($a, 'pre_');
+            inlineOrphan($prefixed, 'pre_parents');
+
+            expect(fn () => inlineLoad($prefixed, inlineSelfKeyed('parents')))->toThrow(LoadFailed::class);
+        });
+    });
+
+    test("{$variant}: a waiting key of another database is found", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            inlineOrphan($b, '`'.$a->getDatabaseName().'`.parents');
+
+            expect(fn () => inlineLoad($a, inlineSelfKeyed('parents')))->toThrow(LoadFailed::class);
+        });
+    });
+
+    test("{$variant}: a waiting key that names the table in other letters ends as the server has it", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            // It waits for "Parents" only where the server folds names.
+            inlineOrphan($b, 'parents');
+            $accepted = rescue(fn () => $b->statement('create table Parents (id bigint unsigned primary key)'), false, false);
+            inlineOrphan($a, 'parents');
+
+            $load = fn () => inlineLoad($a, inlineSelfKeyed('Parents'));
+
+            if ($accepted === false) {
+                expect($load)->toThrow(LoadFailed::class);
+            } else {
+                $load();
+                expect(inlineKeys($a))->toHaveCount(2);
+            }
+        });
+    });
+
+    test("{$variant}: the keys of every connection a file writes to are checked", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            expect(fn () => inlineLoad($a, function () use ($b): void {
+                inlineChildren();
+                inlineParents();
+                Schema::connection($b->getName())->create('strays', function (Blueprint $table): void {
+                    $table->id();
+                    $table->unsignedBigInteger('parent_id');
+                    $table->index('parent_id', 'by_parent');
+                    $table->foreign('parent_id', 'stray_parent')->references('id')->on('nowhere');
+                });
+            }))->toThrow(LoadFailed::class, '[strays.stray_parent]');
+        });
+    });
+
+    test("{$variant}: a key is not answered by the same key of the configured database", function () use ($variant) {
+        MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
+            $a->statement('create table parents (id bigint unsigned primary key)');
+            $a->statement('create table children (id bigint unsigned primary key, parent_id bigint unsigned, key by_parent (parent_id), constraint child_parent foreign key (parent_id) references parents (id))');
+            $a->statement('use `'.$b->getDatabaseName().'`');
+
+            expect(fn () => inlineLoad($a, inlineChildren(...)))->toThrow(LoadFailed::class, '[children.child_parent]');
+        });
+    });
 
     test("{$variant}: an index written in an unknown way stops the load", function () use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a) {
