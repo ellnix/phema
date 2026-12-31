@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A `Phema\Testing\RefreshDatabaseFromSchema` test trait, used like Laravel's `RefreshDatabase`, that prepares the test database from the schema file instead of running every migration.
+
 ## [0.2.0] - 2026-12-31
 
 ### Changed
