@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Phema\Load;
 
+use Closure;
 use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Grammar;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\ColumnDefinition;
@@ -70,6 +72,10 @@ final class LoadBlueprint extends Blueprint
 
             $inline = $this->send($statements, $keyed, $creates);
 
+            if ($creates) {
+                $this->rememberHashIndexes();
+            }
+
             foreach ($this->foreignKeys as $foreign) {
                 self::pending()->keys[] = new PendingKey($this->connection, $this->getTable(), $foreign, $inline);
             }
@@ -80,8 +86,8 @@ final class LoadBlueprint extends Blueprint
 
     /**
      * Where one statement would not end as several do, a table is built as
-     * before. MariaDB keeps "using hash" on InnoDB only until the next ALTER
-     * TABLE, and an index that stays a hash serves no foreign key. A key that
+     * before. An index that stays "using hash" serves no foreign key, so keys
+     * have to be made while it does not, see restoreHashIndexes(). A key that
      * an earlier table has waiting is one the server judges as the indexes
      * arrive, with rules that are its own.
      */
@@ -99,6 +105,87 @@ final class LoadBlueprint extends Blueprint
 
         // A table named with its database is not one that can be looked up here.
         return $awaited || str_contains($this->getTable(), '.');
+    }
+
+    private function rememberHashIndexes(): void
+    {
+        if (! $this->connection instanceof MySqlConnection || ! $this->connection->isMaria()) {
+            return;
+        }
+
+        $hashes = array_values(array_filter($this->commands, fn (Fluent $command): bool => $command->get('name') === 'unique'
+            && strcasecmp($this->asString($command->get('algorithm')), 'hash') === 0));
+
+        if ($hashes !== []) {
+            $restore = new self($this->connection, $this->getTable());
+            $restore->commands = $hashes;
+            self::pending()->hashes[] = $restore;
+        }
+    }
+
+    /**
+     * MariaDB drops "using hash" from a unique index at every later ALTER TABLE:
+     * for the next index, a comment or a foreign key. So the hash indexes of a
+     * table are made once more, all in one statement, after everything else.
+     *
+     * With foreign_key_checks on, the server refuses where a key needs one of
+     * them. With the checks off it would drop that key without a word.
+     *
+     * @throws LoadFailed
+     */
+    private function restoreHashIndexes(): void
+    {
+        $add = "alter table {$this->grammar->wrapTable($this)} ";
+        $drops = [];
+        $adds = [];
+        $names = [];
+
+        try {
+            foreach ($this->commands as $command) {
+                $name = $this->asString($command->get('index'));
+                $drop = $this->grammar instanceof MySqlGrammar ? $this->asString($this->grammar->compileDropUnique($this, new Fluent(['index' => $name]))) : '';
+                $sql = $this->grammar instanceof MySqlGrammar ? $this->asString($this->grammar->compileUnique($this, $command)) : '';
+
+                if (! str_starts_with($drop, $add) || ! str_starts_with($sql, $add)) {
+                    throw new LogicException('Phema does not know how this Laravel version writes an index.');
+                }
+
+                $names[] = $name;
+                $drops[] = substr($drop, strlen($add));
+                $adds[] = substr($sql, strlen($add));
+            }
+
+            $statement = $add.implode(', ', [...$drops, ...$adds]);
+            $this->refuseWhatLeavesItsPlace();
+
+            if (PdoParser::misreads($this->connection, $statement) || $this->emulatesPrepares()) {
+                $this->refuseWhatEndsAStatement();
+            }
+
+            $this->withChecksOn(fn () => $this->execute($statement));
+        } catch (Throwable $exception) {
+            throw LoadFailed::forHashIndexes($this->getTable(), $names, $exception);
+        }
+    }
+
+    /**
+     * @param  Closure(): void  $work
+     */
+    private function withChecksOn(Closure $work): void
+    {
+        if (! in_array($this->connection->scalar('select @@session.foreign_key_checks', [], false), [0, '0'], true)) {
+            $work();
+
+            return;
+        }
+
+        $this->connection->statement('set session foreign_key_checks = 1');
+
+        try {
+            $work();
+        } finally {
+            $this->connection->statement('set session foreign_key_checks = 0');
+        }
     }
 
     /**
@@ -547,7 +634,8 @@ final class LoadBlueprint extends Blueprint
 
     /**
      * Adds the keys that no create statement made, then checks those that one
-     * did make, which the server hardly looked at.
+     * did make, which the server hardly looked at, and puts back what adding
+     * them took from the indexes.
      *
      * @throws LoadFailed
      */
@@ -579,6 +667,10 @@ final class LoadBlueprint extends Blueprint
             if ($failures !== []) {
                 throw LoadFailed::forForeignKeys($failures);
             }
+        }
+
+        foreach ($pending->hashes as $blueprint) {
+            $blueprint->restoreHashIndexes();
         }
 
         self::$pending = null;

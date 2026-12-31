@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On MariaDB, unique indexes `using hash` no longer load as btree indexes. A file that asks for a hash index where a foreign key has no other index to use now fails to load; before, such a file could load with that index as btree.
 - On MariaDB, a schema file now loads where a foreign key with `on update cascade`, from a column that is not null to one that is nullable, needs `on delete no action`. `phema:dump` writes that action for such keys; other schema files do not change.
 
 ## [0.2.0] - 2026-12-31
