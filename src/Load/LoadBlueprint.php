@@ -94,7 +94,8 @@ final class LoadBlueprint extends Blueprint
     private function needsItsOwnStatements(): bool
     {
         // Asked for every table, so that the first answer comes before any is created.
-        $awaited = self::pending()->awaits($this->connection, $this->getTable());
+        // A dry run does not ask: it gets no answers, and needs one to lower a name such as "Défauts".
+        $awaited = ! self::pending()->dryRun && self::pending()->awaits($this->connection, $this->getTable());
 
         foreach ($this->commands as $command) {
             if (in_array($command->get('name'), ['primary', 'unique', 'index'], true)
@@ -379,6 +380,10 @@ final class LoadBlueprint extends Blueprint
 
         if (in_array(true, $unprepared, true) || $this->emulatesPrepares()) {
             $this->refuseWhatEndsAStatement();
+        }
+
+        if (self::pending()->dryRun) {
+            return false;
         }
 
         $this->ensureExtensionsExist();
@@ -693,10 +698,10 @@ final class LoadBlueprint extends Blueprint
     /**
      * Suspend an outer load while a nested definition runs.
      */
-    public static function suspendPending(): PendingKeys
+    public static function suspendPending(PendingKeys $next = new PendingKeys): PendingKeys
     {
         $pending = self::pending();
-        self::$pending = null;
+        self::$pending = $next;
 
         return $pending;
     }

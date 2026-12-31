@@ -1,0 +1,38 @@
+<?php
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void
+    {
+        Schema::create('posts', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->unsignedBigInteger('user_id');
+            $table->enum('status', ['draft', 'it\'\'s live'])->default('draft');
+            $table->text('body')->nullable();
+            $table->decimal('price', 38, 10);
+            $table->decimal('double_price', 38, 10)->virtualAs('"price" * 2');
+            $table->bigInteger('total')->nullable(false)->storedAs('price + 1');
+            $table->string('note', 255)->nullable()->collation('nocase');
+            $table->index(['user_id'], 'posts_user_id_index');
+            $table->foreign(['user_id'])->references(['id'])->on('users')->onDelete('cascade');
+        });
+
+        Schema::create('users', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->string('name', 255);
+            $table->string('email', 255);
+            $table->boolean('active')->default(true);
+            $table->dateTime('created_at', 0)->nullable()->useCurrent();
+            $table->unique(['email'], 'users_email_unique');
+        });
+    }
+
+    public function migrations(): array
+    {
+        return [];
+    }
+};

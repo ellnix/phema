@@ -9,6 +9,7 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\Schema\Blueprint;
+use Phema\LaravelCleanup;
 use Phema\PdoParser;
 use Phema\PhemaSchema;
 use Phema\SessionSettings;
@@ -37,33 +38,69 @@ final readonly class Loader
 
     public function load(Connection $connection, PhemaSchema $schema): void
     {
+        $this->withLoadBlueprint($connection, new PendingKeys, function (Connection $connection) use ($schema): void {
+            $this->check($connection);
+
+            $load = function () use ($connection, $schema): void {
+                $schema->definition();
+                LoadBlueprint::finishKeys();
+                $this->recordMigrations($connection, $schema);
+            };
+
+            SessionSettings::loading($connection, function () use ($connection, $load): void {
+                if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
+                    $connection->transaction($load);
+                } else {
+                    $this->withExplicitTimestamps($connection, $load);
+                }
+            });
+        });
+    }
+
+    /**
+     * Compiles and checks what load() would send, without sending it. This runs
+     * definition(), so only for a file that may run twice, see SchemaShape.
+     * The connection also pretends: an application may give its schema builder
+     * another blueprint, which would send what it builds.
+     *
+     * @throws LoadFailed When a load would fail.
+     */
+    public function dryRun(Connection $connection, PhemaSchema $schema): void
+    {
+        $this->withLoadBlueprint($connection, new PendingKeys(dryRun: true), function (Connection $connection) use ($schema): void {
+            try {
+                LaravelCleanup::around($connection->pretend(...), function () use ($schema): void {
+                    $schema->definition();
+                    LoadBlueprint::finishKeys();
+                });
+            } catch (LoadFailed $exception) {
+                throw $exception;
+            } catch (Throwable $exception) {
+                throw LoadFailed::forDefinition($exception);
+            }
+        });
+    }
+
+    /**
+     * @param  Closure(Connection): void  $work
+     */
+    private function withLoadBlueprint(Connection $connection, PendingKeys $pending, Closure $work): void
+    {
         $container = Container::getInstance();
 
         /** @var array{concrete: Closure|string, shared: bool}|null $previousBinding */
         $previousBinding = $container->getBindings()[Blueprint::class] ?? null;
         $container->bind(Blueprint::class, LoadBlueprint::class);
-        $outerKeys = LoadBlueprint::suspendPending();
+        $outerKeys = LoadBlueprint::suspendPending($pending);
         $name = $connection->getNameWithReadWriteType();
 
         try {
-            $this->migrator->usingConnection($name, function () use ($name, $schema): void {
-                $connection = $this->migrator->resolveConnection($name ?? '');
-                $this->check($connection);
-
-                $load = function () use ($connection, $schema): void {
-                    $schema->definition();
-                    LoadBlueprint::finishKeys();
-                    $this->recordMigrations($connection, $schema);
-                };
-
-                SessionSettings::loading($connection, function () use ($connection, $load): void {
-                    if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
-                        $connection->transaction($load);
-                    } else {
-                        $this->withExplicitTimestamps($connection, $load);
-                    }
-                });
-            });
+            LaravelCleanup::around(
+                fn (Closure $callback): mixed => $this->migrator->usingConnection($name, $callback),
+                function () use ($name, $work): void {
+                    $work($this->migrator->resolveConnection($name ?? ''));
+                },
+            );
         } finally {
             LoadBlueprint::restorePending($outerKeys);
 

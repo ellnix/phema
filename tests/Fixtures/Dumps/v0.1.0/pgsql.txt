@@ -1,0 +1,62 @@
+<?php
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Phema\PhemaSchema;
+
+return new class extends PhemaSchema
+{
+    public function definition(): void
+    {
+        Schema::create('posts', function (Blueprint $table) {
+            $table->increments('id')->generatedAs()->always();
+            $table->unsignedBigInteger('user_id');
+            $table->unsignedInteger('parent_id')->nullable();
+            $table->string('title', 255);
+            $table->text('body')->nullable();
+            $table->decimal('price', 8, 2)->default('0');
+            $table->integer('views')->default(0);
+            $table->float('score', 24)->nullable();
+            $table->float('ratio', 53)->nullable();
+            $table->date('day')->nullable()->default('2024-01-01');
+            $table->time('at', 0)->nullable();
+            $table->jsonb('meta')->nullable()->default('{"a": 1}');
+            $table->binary('raw')->nullable();
+            $table->geography('place', 'point', 4326)->nullable();
+            $table->geometry('shape', 'polygon')->nullable();
+            $table->vector('embedding', 3)->nullable()->default('[1,2,3]');
+            $table->tsvector('words')->nullable()->storedAs('to_tsvector(\'english\'::regconfig, (title)::text)');
+            $table->index(['body'], 'posts_body_hash', 'hash');
+            $table->vectorIndex('embedding', 'posts_embedding_index');
+            $table->index(['meta'], 'posts_meta_index', 'gin');
+            $table->spatialIndex(['place'], 'posts_place_index');
+            $table->fullText(['title', 'body'], 'posts_search_index');
+            $table->spatialIndex(['shape'], 'posts_shape_index');
+            $table->index(['title', 'day'], 'posts_title_day_index');
+            $table->index(['words'], 'posts_words_index', 'gin');
+            $table->foreign(['parent_id'], 'posts_parent_id_foreign')->references(['id'])->on('posts')->onDelete('set null')->deferrable()->initiallyImmediate(false);
+            $table->foreign(['user_id'], 'posts_user_id_foreign')->references(['id'])->on('users')->onDelete('cascade')->onUpdate('restrict');
+        });
+
+        Schema::create('users', function (Blueprint $table) {
+            $table->comment('People who can sign in');
+            $table->bigIncrements('id');
+            $table->string('email', 255)->comment('it\'s unique, C:\\temp');
+            $table->string('name', 100)->default('O\'Brien');
+            $table->boolean('active')->default(true);
+            $table->enum('role', ['admin', 'member'])->default('member');
+            $table->uuid('uuid')->nullable();
+            $table->ipAddress('ip')->nullable();
+            $table->macAddress('mac')->nullable();
+            $table->dateTime('created_at', 0)->nullable();
+            $table->dateTimeTz('updated_at', 0)->nullable()->default(DB::raw('CURRENT_TIMESTAMP'));
+            $table->unique(['email'], 'users_email_key');
+        });
+    }
+
+    public function migrations(): array
+    {
+        return [];
+    }
+};
