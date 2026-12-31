@@ -29,6 +29,7 @@ services:
       - --performance-schema=OFF
       - --skip-log-bin
       - --innodb-log-file-size=67108864
+      - --lower_case_table_names=${PHEMA_MARIADB_LOWER_CASE_TABLE_NAMES:-0}
     environment:
       MARIADB_ROOT_PASSWORD: phema
       MARIADB_DATABASE: phema

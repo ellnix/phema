@@ -169,18 +169,29 @@ foreach (MySql::variants() as $variant) {
             $b->statement('create table parted (id int) partition by hash (id) partitions 2');
 
             $shouting = strtoupper($a->getDatabaseName());
-            $a->statement("create database `{$shouting}`");
+            // A server that folds names holds no two databases that differ only in case.
+            $folded = $a->scalar('select concat(@@lower_case_table_names)') !== '0';
+
+            if ($folded) {
+                expect(fn () => $a->statement("create database `{$shouting}`"))->toThrow(QueryException::class, 'database exists');
+            } else {
+                $a->statement("create database `{$shouting}`");
+            }
 
             try {
-                $a->statement("create table `{$shouting}`.c (id int)");
-                $a->statement("create trigger `{$shouting}`.other before insert on `{$shouting}`.c for each row set @x = 1");
-                $a->statement("create function `{$shouting}`.answer() returns int deterministic return 1");
+                if (! $folded) {
+                    $a->statement("create table `{$shouting}`.c (id int)");
+                    $a->statement("create trigger `{$shouting}`.other before insert on `{$shouting}`.c for each row set @x = 1");
+                    $a->statement("create function `{$shouting}`.answer() returns int deterministic return 1");
+                }
 
                 expect(Printed::problems(MySql::translate($a)))->toBe([])
                     ->and(MySql::read($a)->tables[0]->foreignKeys)->toBe([])
                     ->and(MySql::read($a)->tables[0]->columns[1]->srid)->toBeNull();
             } finally {
-                $a->statement("drop database `{$shouting}`");
+                if (! $folded) {
+                    $a->statement("drop database `{$shouting}`");
+                }
             }
         });
     });
