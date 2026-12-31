@@ -23,13 +23,33 @@ final class ExtensionTables
      */
     public function in(Connection $connection): array
     {
+        return $this->relations($connection, ['r', 'p']);
+    }
+
+    /**
+     * The views that an extension owns, named likewise.
+     *
+     * @return list<string>
+     */
+    public function views(Connection $connection): array
+    {
+        return $this->relations($connection, ['v']);
+    }
+
+    /**
+     * @param  list<'r'|'p'|'v'>  $kinds  As pg_class.relkind has them.
+     * @return list<string>
+     */
+    private function relations(Connection $connection, array $kinds): array
+    {
         if ($connection->getDriverName() !== 'pgsql') {
             return [];
         }
 
+        $kinds = implode(', ', array_map(static fn (string $kind): string => "'{$kind}'", $kinds));
         $rows = $connection->selectFromWriteConnection(
             "select n.nspname || '.' || c.relname as name from pg_class c join pg_namespace n on n.oid = c.relnamespace "
-            ."where c.relkind in ('r', 'p') and n.nspname = any(current_schemas(false)) and exists (select 1 from pg_depend d "
+            ."where c.relkind in ({$kinds}) and n.nspname = any(current_schemas(false)) and exists (select 1 from pg_depend d "
             ."where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') order by 1"
         );
 

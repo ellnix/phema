@@ -55,6 +55,23 @@ final class AutoDump
         private readonly Config $config,
     ) {}
 
+    /**
+     * For work on a database that is not the one to describe, such as preparing
+     * a test database: nothing it does leads to a dump later.
+     *
+     * @param  Closure(): void  $work
+     */
+    public function unnoticed(Closure $work): void
+    {
+        $notes = [$this->changed, $this->started, $this->unfinished];
+
+        try {
+            $work();
+        } finally {
+            [$this->changed, $this->started, $this->unfinished] = $notes;
+        }
+    }
+
     public function commandStarting(CommandStarting $event): void
     {
         $this->safely(function () use ($event): void {
