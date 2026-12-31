@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Phema\Load\Loader;
@@ -63,6 +64,16 @@ function withAttributeDatabases(string $engine, Closure $test): void
 }
 
 /**
+ * Sets an attribute as an application does, which also holds for the PDO of a
+ * reconnect, such as the one after db:wipe.
+ */
+function configureAttribute(TestDatabase $database, int $attribute, int $value): void
+{
+    config(["database.connections.{$database->connection}.options" => [$attribute => $value]]);
+    DB::purge($database->connection);
+}
+
+/**
  * @return array{int, string} The exit code and the output.
  */
 function commandOutput(string $command, TestDatabase $database): array
@@ -111,19 +122,111 @@ foreach ($plan->run as $engine) {
         });
     })->with($attributes);
 
+    // Laravel's migrate runs after the load and may not cope with upper case names; Phema's part has to.
+    it("finishes its own part of a {$engine} setup with upper case names", function () use ($engine) {
+        withAttributeDatabases($engine, function (TestDatabase $from, TestDatabase $to): void {
+            commandOutput('phema:dump', $from);
+            configureAttribute($to, PDO::ATTR_CASE, PDO::CASE_UPPER);
+
+            try {
+                commandOutput('phema:setup', $to);
+            } catch (Throwable) {
+                // Laravel's own failure, if any.
+            }
+
+            expect(Artisan::output())->toContain('2 tables created and 1 migration recorded');
+        });
+    });
+
     // With upper case names, Laravel's own migrate or db:wipe fails, which the setup commands run.
     it("sets {$engine} up and afresh", function (int $attribute, int $value) use ($engine) {
         withAttributeDatabases($engine, function (TestDatabase $from, TestDatabase $to, string $path) use ($attribute, $value): void {
             commandOutput('phema:dump', $from);
 
+            configureAttribute($to, $attribute, $value);
+
             foreach (['phema:setup', 'phema:setup:fresh'] as $command) {
-                DB::connection($to->connection)->getPdo()->setAttribute($attribute, $value);
                 [$exit, $output] = commandOutput($command, $to);
 
                 expect([$command, $exit, $output])->toBe([$command, 0, $output]);
             }
         });
     })->with(array_slice($attributes, 0, 2));
+}
+
+// The names from the config are compared as the server does, which takes queries of their own.
+foreach (array_intersect($plan->run, ['mysql', 'mariadb']) as $engine) {
+    it("finds {$engine} names configured in capitals", function (int $attribute, int $value) use ($engine) {
+        // The server is asked how it lowercases a letter outside ASCII.
+        $settings = ['prefix' => 'Pre_Ü_'];
+        $from = TestDatabase::fresh($engine, 'a', $settings);
+        $to = TestDatabase::fresh($engine, 'b', $settings);
+        config(['phema.schema_file' => $path = sys_get_temp_dir().'/phema-'.bin2hex(random_bytes(6)).'.php']);
+
+        try {
+            $connection = DB::connection($from->connection);
+            $folds = ! in_array($connection->scalar('select @@lower_case_table_names'), [0, '0'], true);
+            Ddl::run($connection, 'create table Pre_Ü_Users (id int primary key);'
+                .'create table Pre_Ü_Skipped (id int primary key);'
+                .'create table Pre_Ü_Schema_Log (id int auto_increment primary key, migration varchar(255) not null, batch int not null);'
+                ."insert into Pre_Ü_Schema_Log (migration, batch) values ('2026_01_01_create', 1);");
+            // Where the server ignores case, so may the config.
+            config([
+                'database.migrations' => ['table' => $folds ? 'SCHEMA_LOG' : 'Schema_Log'],
+                'phema.ignore' => [$folds ? 'table:SKIPPED' : 'table:Skipped'],
+            ]);
+
+            expect(commandOutput('phema:dump', $from)[0])->toBe(0);
+            $file = (string) file_get_contents($path);
+            unlink($path);
+            configureAttribute($from, $attribute, $value);
+            configureAttribute($to, $attribute, $value);
+
+            expect($file)->toContain("'2026_01_01_create'")
+                ->and(substr_count($file, 'Schema::create('))->toBe(1)
+                ->and(commandOutput('phema:dump', $from)[0])->toBe(0)
+                ->and(file_get_contents($path))->toBe($file);
+
+            // With upper case names, db:wipe fails on its own.
+            $commands = $value === PDO::CASE_UPPER && $attribute === PDO::ATTR_CASE
+                ? ['phema:load']
+                : ['phema:load', 'phema:setup:fresh'];
+
+            foreach ($commands as $command) {
+                [$exit, $output] = commandOutput($command, $to);
+
+                expect([$command, $exit, $output])->toBe([$command, 0, $output])
+                    ->and($output)->toContain('1 table created and 1 migration recorded')
+                    ->and($output)->not->toContain('untouched');
+            }
+        } finally {
+            @unlink($path);
+            TestDatabase::dropAll([$from, $to]);
+        }
+    })->with([...$attributes, 'lower case names' => [PDO::ATTR_CASE, PDO::CASE_LOWER]]);
+}
+
+foreach (array_intersect($plan->run, ['mysql', 'mariadb']) as $engine) {
+    // A server that ignores case reports the database in lower case, which setup:fresh has to see through.
+    it("sets {$engine} up afresh in a database configured in other capitals", function (int $attribute, int $value) use ($engine) {
+        withAttributeDatabases($engine, function (TestDatabase $from, TestDatabase $to, string $path) use ($attribute, $value): void {
+            expect(commandOutput('phema:dump', $from)[0])->toBe(0);
+            $name = "{$to->name}_Ü";
+            $connection = DB::connection($to->connection);
+            $connection->statement("create database `{$name}`");
+
+            try {
+                config(["database.connections.{$to->connection}.database" => $name]);
+                configureAttribute($to, $attribute, $value);
+                [$exit, $output] = commandOutput('phema:setup:fresh', $to);
+
+                expect([$exit, $output])->toBe([0, $output]);
+            } finally {
+                DB::connection($from->connection)->statement("drop database `{$name}`");
+                DB::purge($to->connection);
+            }
+        });
+    })->with([...array_slice($attributes, 0, 2), 'lower case names' => [PDO::ATTR_CASE, PDO::CASE_LOWER]]);
 }
 
 foreach (array_diff($plan->run, ['sqlite']) as $engine) {
@@ -181,3 +284,68 @@ it('gives a connection its attributes back after an error', function () use ($pl
         $database->drop();
     }
 });
+
+if (in_array('sqlite', $plan->run, true)) {
+    /**
+     * Puts a PDO behind the connection that refuses something about the two attributes.
+     *
+     * @param  string  $refuses  "tell" their values, or set them, by "throw" or by returning "false".
+     */
+    function behindRefusingPdo(Connection $connection, string $refuses, int $case): PDO
+    {
+        $path = $connection->getDatabaseName();
+        $pdo = new class("sqlite:{$path}") extends PDO
+        {
+            public string $refuses = '';
+
+            public function getAttribute(int $attribute): mixed
+            {
+                if ($this->refuses === 'tell' && in_array($attribute, [PDO::ATTR_CASE, PDO::ATTR_ORACLE_NULLS], true)) {
+                    throw new PDOException('This driver does not tell that attribute.');
+                }
+
+                return parent::getAttribute($attribute);
+            }
+
+            public function setAttribute(int $attribute, mixed $value): bool
+            {
+                if ($this->refuses !== '' && in_array($attribute, [PDO::ATTR_CASE, PDO::ATTR_ORACLE_NULLS], true)) {
+                    return $this->refuses === 'false' ? false : throw new PDOException('This driver does not set that attribute.');
+                }
+
+                return parent::setAttribute($attribute, $value);
+            }
+        };
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->setAttribute(PDO::ATTR_CASE, $case);
+        $pdo->refuses = $refuses;
+        $connection->setPdo($pdo)->setReadPdo(null);
+
+        return $pdo;
+    }
+
+    it('dumps through a PDO that will not tell its attributes', function () {
+        withAttributeDatabases('sqlite', function (TestDatabase $from, TestDatabase $to, string $path): void {
+            expect(commandOutput('phema:dump', $from)[0])->toBe(0);
+            $file = file_get_contents($path);
+            unlink($path);
+            behindRefusingPdo(DB::connection($from->connection), 'tell', PDO::CASE_NATURAL);
+
+            expect(commandOutput('phema:dump', $from)[0])->toBe(0)
+                ->and(file_get_contents($path))->toBe($file);
+        });
+    });
+
+    // Rows read with other names or values than the server sends could make a wrong file.
+    it('stops where PDO shows an altered attribute that it will not set', function (string $refuses) {
+        withAttributeDatabases('sqlite', function (TestDatabase $from, TestDatabase $to, string $path) use ($refuses): void {
+            $pdo = behindRefusingPdo(DB::connection($from->connection), $refuses, PDO::CASE_UPPER);
+            [$exit, $output] = commandOutput('phema:dump', $from);
+
+            expect($exit)->toBe(1)
+                ->and(preg_replace('/\s+/', ' ', $output))->toContain('PDO::ATTR_CASE')
+                ->and(is_file($path))->toBeFalse()
+                ->and($pdo->getAttribute(PDO::ATTR_CASE))->toBe(PDO::CASE_UPPER);
+        });
+    })->with(['by throwing' => 'throw', 'by returning false' => 'false']);
+}

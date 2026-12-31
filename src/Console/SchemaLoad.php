@@ -17,6 +17,7 @@ use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
 use Phema\Read\ExtensionTables;
 use Phema\ServerNames;
+use Phema\SessionSettings;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
@@ -174,33 +175,37 @@ final readonly class SchemaLoad
         // moves reads to the write server.
         $connection->useWriteConnectionWhenReading();
 
-        try {
-            $names = new ServerNames($connection);
-            $beforeTables = $this->guard($names, $ignoreTables, $override, $components);
-            $beforeRan = $this->ran($connection);
+        // The guard and the count read names. What Laravel runs after this, its
+        // migrate, keeps the application's attributes.
+        return SessionSettings::fetching($connection, function () use ($connection, $schema, $components, $ignoreTables, $override, $afterWipe): bool {
+            try {
+                $names = new ServerNames($connection);
+                $beforeTables = $this->guard($names, $ignoreTables, $override, $components);
+                $beforeRan = $this->ran($connection);
 
-            $this->loader->load($connection, $schema);
-        } catch (DatabaseNotEmpty|LoadFailed $error) {
-            // Shown with --quiet too.
-            $message = $afterWipe && $error instanceof LoadFailed ? $error->reason : $error->getMessage();
-            $components->error($message, OutputInterface::VERBOSITY_QUIET);
+                $this->loader->load($connection, $schema);
+            } catch (DatabaseNotEmpty|LoadFailed $error) {
+                // Shown with --quiet too.
+                $message = $afterWipe && $error instanceof LoadFailed ? $error->reason : $error->getMessage();
+                $components->error($message, OutputInterface::VERBOSITY_QUIET);
 
-            return false;
-        }
+                return false;
+            }
 
-        $created = count(array_diff($this->loadedTables($names), $beforeTables));
-        $recorded = count(array_diff($this->ran($connection), $beforeRan));
+            $created = count(array_diff($this->loadedTables($names), $beforeTables));
+            $recorded = count(array_diff($this->ran($connection), $beforeRan));
 
-        $components->info(sprintf(
-            'Loaded [%s]: %d %s created and %d %s recorded.',
-            $this->schemaFile->displayPath(),
-            $created,
-            $created === 1 ? 'table' : 'tables',
-            $recorded,
-            $recorded === 1 ? 'migration' : 'migrations',
-        ));
+            $components->info(sprintf(
+                'Loaded [%s]: %d %s created and %d %s recorded.',
+                $this->schemaFile->displayPath(),
+                $created,
+                $created === 1 ? 'table' : 'tables',
+                $recorded,
+                $recorded === 1 ? 'migration' : 'migrations',
+            ));
 
-        return true;
+            return true;
+        });
     }
 
     /**

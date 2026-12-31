@@ -6,7 +6,6 @@ namespace Phema\Console;
 
 use Illuminate\Console\Command;
 use Phema\Dump\SchemaFile;
-use Phema\SessionSettings;
 use RuntimeException;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -30,12 +29,8 @@ final class LoadCommand extends Command
 
         $connection = $load->connection($load->connectionName($this->option('database')));
 
-        // The guard and the count read names too. The setup commands leave this to
-        // Laravel's db:wipe and migrate, which they cannot do without.
-        $loaded = SessionSettings::fetching($connection, fn (): bool => $load->run(
-            $connection, $schema, $this->components, $this->option('force') === true,
-        ));
-
-        return $loaded ? self::SUCCESS : self::FAILURE;
+        return $load->run($connection, $schema, $this->components, $this->option('force') === true)
+            ? self::SUCCESS
+            : self::FAILURE;
     }
 }

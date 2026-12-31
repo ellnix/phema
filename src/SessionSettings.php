@@ -7,6 +7,8 @@ namespace Phema;
 use Closure;
 use Illuminate\Database\Connection;
 use PDO;
+use PDOException;
+use RuntimeException;
 
 /**
  * A config, a role or a database can set a session up so that what is read or
@@ -20,6 +22,11 @@ final class SessionSettings
     private const array PDO_ATTRIBUTES = [
         PDO::ATTR_ORACLE_NULLS => PDO::NULL_NATURAL,
         PDO::ATTR_CASE => PDO::CASE_NATURAL,
+    ];
+
+    private const array PDO_ATTRIBUTE_NAMES = [
+        PDO::ATTR_ORACLE_NULLS => 'PDO::ATTR_ORACLE_NULLS',
+        PDO::ATTR_CASE => 'PDO::ATTR_CASE',
     ];
 
     private const array MYSQL_VARIABLES = ['character_set_client', 'character_set_results', 'collation_connection'];
@@ -88,32 +95,61 @@ final class SessionSettings
         }
 
         $pdo = $connection->getPdo();
-        $altered = self::altered($pdo);
+        $changed = [];
 
         try {
-            foreach (array_keys($altered) as $attribute) {
-                $pdo->setAttribute($attribute, self::PDO_ATTRIBUTES[$attribute]);
+            foreach (self::altered($pdo) as $attribute => $value) {
+                self::naturalise($pdo, $attribute);
+                $changed[$attribute] = $value;
             }
 
             return $work();
         } finally {
-            foreach ($altered as $attribute => $value) {
+            foreach ($changed as $attribute => $value) {
                 $pdo->setAttribute($attribute, $value);
             }
         }
     }
 
     /**
-     * @return array<int, mixed> The values the PDO has instead of the natural ones.
+     * Where PDO will not, rows could be misread and make a wrong file, so
+     * nothing is read.
+     */
+    private static function naturalise(PDO $pdo, int $attribute): void
+    {
+        $message = 'PDO will not change '.self::PDO_ATTRIBUTE_NAMES[$attribute].', with which Phema could misread '
+            ."the database. Remove it from the connection's options.";
+
+        try {
+            $set = $pdo->setAttribute($attribute, self::PDO_ATTRIBUTES[$attribute]);
+        } catch (PDOException $exception) {
+            throw new RuntimeException($message, 0, $exception);
+        }
+
+        if (! $set) {
+            throw new RuntimeException($message);
+        }
+    }
+
+    /**
+     * A driver that will not tell a value is taken to have the natural one, as
+     * nothing shows that it was changed.
+     *
+     * @return array<int, int> The values the PDO has instead of the natural ones.
      */
     private static function altered(PDO $pdo): array
     {
         $altered = [];
 
         foreach (self::PDO_ATTRIBUTES as $attribute => $natural) {
-            $value = $pdo->getAttribute($attribute);
+            try {
+                $value = $pdo->getAttribute($attribute);
+            } catch (PDOException) {
+                continue;
+            }
 
-            if ($value !== $natural) {
+            // Anything but a number is PDO saying that it cannot tell.
+            if (is_int($value) && $value !== $natural) {
                 $altered[$attribute] = $value;
             }
         }
