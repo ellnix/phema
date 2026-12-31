@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Events\StatementPrepared;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Phema\Read\TableListing;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
@@ -119,6 +121,22 @@ foreach (array_intersect($plan->run, ['mysql', 'mariadb']) as $engine) {
         });
     });
 
+    // Laravel takes rows as objects or arrays, so an application may ask PDO for either.
+    it("dumps the same {$engine} file whatever the application's fetch mode", function (int $mode) use ($engine) {
+        $ddl = <<<'SQL'
+            create table parent (id int primary key);
+            create table child (parent_id int, j json, foreign key (parent_id) references parent (id));
+            SQL;
+
+        withListed($engine, $ddl, function (Connection $connection, TestDatabase $database) use ($mode): void {
+            $expected = dumpListed($database);
+            Event::listen(StatementPrepared::class, fn (StatementPrepared $event) => $event->statement->setFetchMode($mode));
+
+            expect($expected[0])->toBe(0)
+                ->and(dumpListed($database))->toBe($expected);
+        });
+    })->with(['associative' => PDO::FETCH_ASSOC, 'named' => PDO::FETCH_NAMED]);
+
     it("calls the same {$engine} columns JSON as Laravel does", function () use ($engine) {
         // Only MariaDB shows checks by table, and takes a column check for any column.
         $ddl = <<<'SQL'
@@ -157,6 +175,7 @@ if (in_array('pgsql', $plan->run, true)) {
         $ddl = <<<'SQL'
             create schema other;
             create table other."p_Pairs" (elsewhere int primary key);
+            create table other.p_folded (there int constraint p_folded_other references other."p_Pairs");
             create table p_unrelated (id int);
             create table "p_Pairs" ("A" int, "b c" int, "select" text default 'x', primary key ("A", "b c"));
             create table p_folded (ID int, Name varchar(20) collate "C",

@@ -6,6 +6,7 @@ namespace Phema\Read;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Grammars\Grammar;
+use UnexpectedValueException;
 
 /**
  * What Schema::getColumns() and getForeignKeys() report, for all tables of the
@@ -195,17 +196,21 @@ final class TableListing
     {
         $tables = [];
 
-        /** @var list<object{phema_table: string}> $rows */
-        $rows = $this->connection->selectFromWriteConnection($query);
-
-        foreach ($rows as $row) {
+        // Objects or arrays, as the application has set PDO's fetch mode; Laravel's processors take both.
+        foreach ($this->connection->selectFromWriteConnection($query) as $row) {
             $attributes = [];
 
-            foreach (get_object_vars($row) as $column => $value) {
+            foreach ((array) $row as $column => $value) {
                 $attributes[(string) $column] = $value;
             }
 
-            $tables[$row->phema_table][] = $attributes;
+            $table = $attributes['phema_table'] ?? null;
+
+            if (! is_string($table)) {
+                throw new UnexpectedValueException('A catalog row does not name its table.');
+            }
+
+            $tables[$table][] = $attributes;
         }
 
         return $tables;
