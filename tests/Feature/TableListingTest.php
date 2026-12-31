@@ -5,7 +5,6 @@ declare(strict_types=1);
 use Illuminate\Database\Connection;
 use Illuminate\Database\Events\StatementPrepared;
 use Illuminate\Database\MySqlConnection;
-use Illuminate\Database\Schema\Grammars\MariaDbGrammar;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -214,7 +213,7 @@ foreach ($plan->run as $engine) {
 }
 
 foreach (array_intersect($plan->run, ['mariadb']) as $engine) {
-    // Servers before 12.1 refuse the second key, which the test then only confirms.
+    // Servers before 12.1 refuse the second key, which is then all this shows.
     it('keeps MariaDB keys of one name apart, whatever the installed Laravel does', function () use ($engine) {
         $ddl = <<<'SQL'
             create table parent (id int primary key);
@@ -230,18 +229,11 @@ foreach (array_intersect($plan->run, ['mariadb']) as $engine) {
             }
 
             Ddl::run($connection, $ddl);
-            // As the releases compile it that do not compare the table.
-            $connection->setSchemaGrammar(new class($connection) extends MariaDbGrammar
-            {
-                public function compileForeignKeys($schema, $table)
-                {
-                    return 'select 1';
-                }
-            });
             $listing = new TableListing($connection);
 
             expect(array_column($listing->foreignKeys('a'), 'columns'))->toBe([['x']])
-                ->and(array_column($listing->foreignKeys('b'), 'columns'))->toBe([['y']]);
+                ->and(array_column($listing->foreignKeys('b'), 'columns'))->toBe([['y']])
+                ->and(expectListedAsLaravelDoes($connection))->toBe(3);
 
             // It takes databases of the same names, so it comes last.
             $files = RoundTrip::of($engine, $ddl)['files'];

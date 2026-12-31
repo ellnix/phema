@@ -83,7 +83,7 @@ final class TableListing
             rc.delete_rule as `on_delete`
         from information_schema.key_column_usage kc join information_schema.referential_constraints rc
         on kc.constraint_schema = rc.constraint_schema and kc.constraint_name = rc.constraint_name
-            and kc.table_name = rc.table_name and binary kc.table_name = binary rc.table_name
+            and kc.table_name = rc.table_name
         where kc.table_schema = schema() and kc.referenced_table_name is not null and rc.constraint_schema = schema()
         order by kc.table_name, kc.constraint_name, kc.ordinal_position
         SQL;
