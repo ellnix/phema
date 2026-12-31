@@ -1,0 +1,12 @@
+create table two_hashes (id int primary key, x int, y int, unique ux (x) using hash, unique uy (y) using hash);
+create table hash_then_tree (id int primary key, x int, y int, unique ux (x) using hash, unique uy (y), key iz (id, y));
+create table hash_commented (id int primary key, x int, unique ux (x) using hash) comment 'kept';
+create table hash_counted (id int auto_increment primary key, x int, unique ux (x) using hash) auto_increment = 500;
+create table hash_myisam (id int primary key, x int, y int, unique ux (x) using hash, unique uy (y)) engine = myisam;
+create table hash_long (id int primary key, t text, v varchar(4000), unique ut (t), unique uv (v) using hash, key later (id)) comment 'long';
+create table hash_parent (id int primary key, x int, unique ux (x) using hash, key kx (x)) comment 'referenced';
+create table hash_child (id int primary key, x int, y int, unique ux (x) using hash, key kx (x), constraint hash_child_x foreign key (x) references hash_parent (x), constraint hash_child_y foreign key (y) references hash_parent (id));
+create table hash_self (id int primary key, up int, x int, unique ux (x) using hash, key by_up (up), constraint hash_self_up foreign key (up) references hash_self (id));
+create table hash_primary (id int, x int, primary key using hash (id), unique ux (x) using hash, key later (x, id));
+create table hash_plain (id int primary key, x int, y int, key kx (x) using hash, unique uy (y) using hash, unique later (id, x));
+create table hash_primary_child (id int primary key, parent int, constraint hash_primary_child_parent foreign key (parent) references hash_primary (id));
