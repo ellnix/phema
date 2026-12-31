@@ -41,6 +41,14 @@ final class LoadFailed extends RuntimeException
         return new self('Phema cannot load on PostgreSQL because current_schema() is null.');
     }
 
+    /**
+     * A dump refuses with it too, being a failure that commands print as it is.
+     */
+    public static function attribute(string $reason, ?Throwable $previous = null): self
+    {
+        return new self($reason, null, $previous);
+    }
+
     public static function forDefinition(Throwable $previous): self
     {
         return new self("Phema could not run the schema file: {$previous->getMessage()}", previous: $previous);

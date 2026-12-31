@@ -28,12 +28,15 @@ final readonly class Loader
      */
     public function check(Connection $connection): void
     {
-        $this->checkSqlMode($connection);
-        $this->checkCurrentSchema($connection);
+        // Refuses here, before phema:setup:fresh drops anything, a PDO whose attributes cannot be set.
+        SessionSettings::fetching($connection, function () use ($connection): void {
+            $this->checkSqlMode($connection);
+            $this->checkCurrentSchema($connection);
 
-        if (PdoParser::misreadsPrefix($connection)) {
-            throw LoadFailed::prefix();
-        }
+            if (PdoParser::misreadsPrefix($connection)) {
+                throw LoadFailed::prefix();
+            }
+        });
     }
 
     public function load(Connection $connection, PhemaSchema $schema): void

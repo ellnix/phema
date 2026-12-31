@@ -113,7 +113,7 @@ final class SetupFreshCommand extends Command
         try {
             $loader->check($load->connection($name));
         } catch (LoadFailed $error) {
-            return $this->refuse($error->getMessage());
+            return $this->refuse("{$error->reason} Nothing was dropped.");
         }
 
         $mismatch = $target->mismatch(new WipeTarget($load->connection($name), $name));
