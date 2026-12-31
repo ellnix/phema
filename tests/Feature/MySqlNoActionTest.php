@@ -9,7 +9,7 @@ use Phema\Tests\Support\MySql;
 
 /*
  * MariaDB in strict mode adds some keys only with "on delete no action", which
- * the dump leaves out everywhere else.
+ * the dump leaves out everywhere else. MySQL writes the same.
  */
 
 /**
@@ -26,15 +26,6 @@ function noActionTables(MySqlConnection $connection, string $column, string $tar
 foreach (MySql::variants() as $variant) {
     test("{$variant}: a key that MariaDB cannot make without it is dumped with no action and loads", function (bool $strict) use ($variant) {
         MySql::onDatabases($variant, function (MySqlConnection $a, MySqlConnection $b) {
-            if (! $a->isMaria()) {
-                noActionTables($a, 'not null', 'not null', 'on delete no action on update cascade');
-                [$first, $second] = MySql::roundTrip($a, $b);
-
-                expect($first)->not->toContain('no action')->and($second)->toBe($first);
-
-                return;
-            }
-
             noActionTables($a, 'not null', 'null', 'on delete no action on update cascade');
             [$first, $second] = MySql::roundTrip($a, $b);
 
@@ -59,6 +50,21 @@ foreach (MySql::variants() as $variant) {
         'into a column that is not null' => ['null', 'not null', 'on delete no action on update cascade'],
         'no cascade on update' => ['not null', 'null', 'on delete no action on update no action'],
         'cascade on delete' => ['not null', 'null', 'on delete cascade on update cascade'],
+    ]);
+}
+
+foreach (Engines::only('mysql')->run as $engine) {
+    test("{$engine}: a key MySQL takes with any of them is written with no action", function (string $actions) {
+        MySql::onDatabases('mysql', function (MySqlConnection $a, MySqlConnection $b) use ($actions) {
+            noActionTables($a, 'not null', 'null', $actions);
+
+            [$first, $second] = MySql::roundTrip($a, $b);
+
+            expect($first)->toContain("->onDelete('no action')")->and($second)->toBe($first);
+        });
+    })->with([
+        'no clause' => ['on update cascade'],
+        'restrict' => ['on delete restrict on update cascade'],
     ]);
 }
 

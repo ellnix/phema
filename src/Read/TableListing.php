@@ -17,6 +17,13 @@ use UnexpectedValueException;
  * no network to cross, and engines without a query here are asked through
  * Laravel.
  *
+ * Foreign keys come one row per column, unlike Laravel's lists, which the
+ * server cuts at group_concat_max_len and which split a name at its commas,
+ * on every engine. SQLite is therefore asked here for its keys too.
+ * MySQL's join also compares the table, as not every release of Laravel does:
+ * MariaDB 12 lets two tables share a key name. It compares the bytes too, since
+ * the catalog takes table names such as "a" and "á" for one.
+ *
  * An instance serves one dump, and remembers what it has read.
  *
  * @phpstan-type ReportedColumn array{name: string, type_name: string, type: string, collation: ?string, nullable: bool, default: mixed, auto_increment: bool, comment: ?string, generation: ?array{type: ?string, expression: ?string}}
@@ -39,9 +46,8 @@ final class TableListing
 
     private const string POSTGRES_FOREIGN_KEYS = <<<'SQL'
         select tc.relname as phema_table, c.conname as name,
-            string_agg(la.attname, ',' order by conseq.ord) as columns,
-            fn.nspname as foreign_schema, fc.relname as foreign_table,
-            string_agg(fa.attname, ',' order by conseq.ord) as foreign_columns,
+            la.attname as phema_column, fn.nspname as foreign_schema, fc.relname as foreign_table,
+            fa.attname as phema_foreign_column,
             c.confupdtype as on_update, c.confdeltype as on_delete
         from pg_constraint c
         join pg_class tc on c.conrelid = tc.oid
@@ -52,8 +58,7 @@ final class TableListing
         join pg_attribute la on la.attrelid = c.conrelid and la.attnum = conseq.num
         join pg_attribute fa on fa.attrelid = c.confrelid and fa.attnum = c.confkey[conseq.ord]
         where c.contype = 'f' and tn.nspname = current_schema()
-        group by tc.relname, c.conname, fn.nspname, fc.relname, c.confupdtype, c.confdeltype
-        order by tc.relname, c.conname
+        order by tc.relname, c.conname, conseq.ord
         SQL;
 
     private const string MYSQL_COLUMNS = <<<'SQL'
@@ -69,26 +74,31 @@ final class TableListing
         from information_schema.check_constraints where constraint_schema = schema()
         SQL;
 
-    /** The placeholder stands for what newer releases add to the join. */
     private const string MYSQL_FOREIGN_KEYS = <<<'SQL'
         select kc.table_name as phema_table, kc.constraint_name as `name`,
-            group_concat(kc.column_name order by kc.ordinal_position) as `columns`,
+            kc.column_name as `phema_column`,
             kc.referenced_table_schema as `foreign_schema`,
             kc.referenced_table_name as `foreign_table`,
-            group_concat(kc.referenced_column_name order by kc.ordinal_position) as `foreign_columns`,
+            kc.referenced_column_name as `phema_foreign_column`,
             rc.update_rule as `on_update`,
             rc.delete_rule as `on_delete`
         from information_schema.key_column_usage kc join information_schema.referential_constraints rc
-        on kc.constraint_schema = rc.constraint_schema and kc.constraint_name = rc.constraint_name %s
+        on kc.constraint_schema = rc.constraint_schema and kc.constraint_name = rc.constraint_name
+            and kc.table_name = rc.table_name and binary kc.table_name = binary rc.table_name
         where kc.table_schema = schema() and kc.referenced_table_name is not null and rc.constraint_schema = schema()
-        group by kc.table_name, binary kc.table_name, kc.constraint_name, kc.referenced_table_schema,
-            kc.referenced_table_name, rc.update_rule, rc.delete_rule
+        order by kc.table_name, kc.constraint_name, kc.ordinal_position
+        SQL;
+
+    private const string SQLITE_FOREIGN_KEYS = <<<'SQL'
+        select id as `name`, `from` as `phema_column`, 'main' as `foreign_schema`, `table` as `foreign_table`,
+            `to` as `phema_foreign_column`, on_update, on_delete
+        from pragma_foreign_key_list(?, 'main') order by id, seq
         SQL;
 
     /** @var ?array<array-key, list<array<string, mixed>>> By the table's name in the database. */
     private ?array $columns = null;
 
-    /** @var ?array<array-key, list<array<string, mixed>>> By the table's name in the database. */
+    /** @var ?array<array-key, list<array{row: array<string, mixed>, columns: list<string>, foreign_columns: list<string>}>> By the table's name in the database. */
     private ?array $foreignKeys = null;
 
     public function __construct(private readonly Connection $connection) {}
@@ -118,17 +128,29 @@ final class TableListing
      */
     public function foreignKeys(string $table): array
     {
-        $this->foreignKeys ??= match ($this->connection->getDriverName()) {
-            'pgsql' => $this->byTable(self::POSTGRES_FOREIGN_KEYS),
-            'mysql', 'mariadb' => $this->byTable($this->mySqlForeignKeys()),
+        $name = $this->connection->getTablePrefix().$table;
+        $driver = $this->connection->getDriverName();
+
+        $this->foreignKeys ??= match ($driver) {
+            'pgsql' => $this->keysByTable(self::POSTGRES_FOREIGN_KEYS),
+            'mysql', 'mariadb' => $this->keysByTable(self::MYSQL_FOREIGN_KEYS),
             default => null,
         };
 
-        if ($this->foreignKeys === null) {
+        if ($driver === 'sqlite') {
+            $keys = $this->sqliteKeys($name);
+        } elseif ($this->foreignKeys === null) {
             return $this->connection->getSchemaBuilder()->getForeignKeys($table);
+        } else {
+            $keys = $this->foreignKeys[$name] ?? [];
         }
 
-        return $this->connection->getPostProcessor()->processForeignKeys($this->foreignKeys[$this->connection->getTablePrefix().$table] ?? []);
+        // The processor gets no lists to split: the names replace what it makes of them.
+        return array_map(
+            fn (array $reported, array $key): array => [...$reported, 'columns' => $key['columns'], 'foreign_columns' => $key['foreign_columns']],
+            $this->connection->getPostProcessor()->processForeignKeys(array_column($keys, 'row')),
+            $keys,
+        );
     }
 
     /**
@@ -170,17 +192,6 @@ final class TableListing
         return $tables;
     }
 
-    /**
-     * Without the table in the join, as older releases have it, keys of one
-     * name in two tables are mixed up. That is kept, to report what they do.
-     */
-    private function mySqlForeignKeys(): string
-    {
-        $byTable = str_contains($this->grammar()->compileForeignKeys(null, 'phema'), 'rc.table_name');
-
-        return sprintf(self::MYSQL_FOREIGN_KEYS, $byTable ? 'and kc.table_name = rc.table_name and binary kc.table_name = binary rc.table_name' : '');
-    }
-
     private function grammar(): Grammar
     {
         // The connection has none before it has built a schema builder.
@@ -190,29 +201,97 @@ final class TableListing
     }
 
     /**
+     * @param  string  $query  One row per column of a key, in the key's order.
+     * @return array<array-key, list<array{row: array<string, mixed>, columns: list<string>, foreign_columns: list<string>}>>
+     */
+    private function keysByTable(string $query): array
+    {
+        $tables = [];
+
+        foreach ($this->byTable($query) as $table => $rows) {
+            $tables[$table] = $this->keys($rows);
+        }
+
+        return $tables;
+    }
+
+    /**
+     * SQLite names no key and lists one table's at a time.
+     *
+     * @return list<array{row: array<string, mixed>, columns: list<string>, foreign_columns: list<string>}>
+     */
+    private function sqliteKeys(string $table): array
+    {
+        $rows = array_map($this->attributes(...), array_values($this->connection->selectFromWriteConnection(self::SQLITE_FOREIGN_KEYS, [$table])));
+        // NULL where a key names no column, and where PDO turns empty strings into NULL.
+        $keys = $this->keys(array_map(fn (array $row): array => [...$row, 'phema_foreign_column' => $row['phema_foreign_column'] ?? ''], $rows));
+
+        // "references users" names no columns, which Laravel reports as one empty name.
+        return array_map(
+            fn (array $key): array => array_filter($key['foreign_columns'], fn (string $column): bool => $column !== '') === []
+                ? [...$key, 'foreign_columns' => ['']]
+                : $key,
+            $keys,
+        );
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows  Of one table, each key's in its order.
+     * @return list<array{row: array<string, mixed>, columns: list<string>, foreign_columns: list<string>}>
+     */
+    private function keys(array $rows): array
+    {
+        $keys = [];
+
+        foreach ($rows as $row) {
+            $name = is_int($row['name']) ? (string) $row['name'] : $this->text($row, 'name');
+            $keys[$name] ??= ['row' => [...$row, 'columns' => '', 'foreign_columns' => ''], 'columns' => [], 'foreign_columns' => []];
+            $keys[$name]['columns'][] = $this->text($row, 'phema_column');
+            $keys[$name]['foreign_columns'][] = $this->text($row, 'phema_foreign_column');
+        }
+
+        return array_values($keys);
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    private function text(array $row, string $column): string
+    {
+        $value = $row[$column] ?? null;
+
+        return is_string($value) ? $value : throw new UnexpectedValueException("The catalog value [{$column}] is not a string.");
+    }
+
+    /**
      * @return array<array-key, list<array<string, mixed>>>
      */
     private function byTable(string $query): array
     {
         $tables = [];
 
-        // Objects or arrays, as the application has set PDO's fetch mode; Laravel's processors take both.
         foreach ($this->connection->selectFromWriteConnection($query) as $row) {
-            $attributes = [];
-
-            foreach ((array) $row as $column => $value) {
-                $attributes[(string) $column] = $value;
-            }
-
-            $table = $attributes['phema_table'] ?? null;
-
-            if (! is_string($table)) {
-                throw new UnexpectedValueException('A catalog row does not name its table.');
-            }
-
-            $tables[$table][] = $attributes;
+            $attributes = $this->attributes($row);
+            $tables[$this->text($attributes, 'phema_table')][] = $attributes;
         }
 
         return $tables;
+    }
+
+    /**
+     * A row is an object or an array, as the application has set PDO's fetch
+     * mode; Laravel's processors take both.
+     *
+     * @return array<string, mixed>
+     */
+    private function attributes(mixed $row): array
+    {
+        $attributes = [];
+
+        foreach ((array) $row as $column => $value) {
+            $attributes[(string) $column] = $value;
+        }
+
+        return $attributes;
     }
 }

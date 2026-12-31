@@ -72,6 +72,25 @@ if ($plan->skip === [] && $plan->run === ['mysql', 'mariadb']) {
                     $table->collation('utf8mb4_bin');
                 });
 
+                $schema->create('targets', function (Blueprint $table): void {
+                    $table->id();
+                    $table->integer('code')->nullable()->unique();
+                });
+                $schema->create('actions', function (Blueprint $table): void {
+                    $table->id();
+                    foreach (['plain', 'restricted', 'unchanged', 'cascaded', 'nulled'] as $column) {
+                        $table->foreignId("{$column}_id")->nullable();
+                    }
+                    $table->integer('code');
+                    $table->foreign('plain_id')->references('id')->on('targets');
+                    $table->foreign('restricted_id')->references('id')->on('targets')->onDelete('restrict')->onUpdate('restrict');
+                    $table->foreign('unchanged_id')->references('id')->on('targets')->onDelete('no action')->onUpdate('no action');
+                    $table->foreign('cascaded_id')->references('id')->on('targets')->onDelete('cascade')->onUpdate('restrict');
+                    $table->foreign('nulled_id')->references('id')->on('targets')->onDelete('set null')->onUpdate('cascade');
+                    // MariaDB adds this one only with "no action" on delete.
+                    $table->foreign('code')->references('code')->on('targets')->onDelete('no action')->onUpdate('cascade');
+                });
+
                 expect(Artisan::call('phema:dump', ['--database' => $database->connection]))->toBe(0);
                 $files[] = (string) file_get_contents($path);
                 unlink($path);
@@ -80,6 +99,11 @@ if ($plan->skip === [] && $plan->run === ['mysql', 'mariadb']) {
             // The generated column is an expression, which the servers spell differently.
             $without = fn (string $file): string => (string) preg_replace('/^.*virtualAs.*\n/m', '', $file);
 
+            $keys = fn (string $file): array => array_values(preg_grep('/->foreign\(/', explode("\n", $file)) ?: []);
+
+            // Those of "actions" and the one of "posts".
+            expect($keys($files[0]))->toHaveCount(7)
+                ->and($keys($files[1]))->toBe($keys($files[0]));
             expect($without($files[1]))->toBe($without($files[0]));
         } finally {
             if (is_file($path)) {
