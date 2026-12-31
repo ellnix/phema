@@ -134,6 +134,8 @@ Each migration is recorded as a batch of its own, so `migrate:rollback` afterwar
 
 On PostgreSQL and SQLite a failed load leaves nothing behind. MySQL and MariaDB cannot roll back a `CREATE TABLE`, so the tables created before the failure stay, and no migration is recorded.
 
+On MariaDB, if a table in another database already has a foreign key to a table that the load creates, and the database user has no rights on that other database, Phema cannot see that key, so a load can succeed although the key does not fit the new table.
+
 ### `phema:setup`
 
 Loads the schema file and then runs `migrate`.
