@@ -55,23 +55,17 @@ final class TableListing
         order by tc.relname, c.conname
         SQL;
 
-    /** The placeholders stand for the type's name and the type. */
     private const string MYSQL_COLUMNS = <<<'SQL'
-        select c.table_name as phema_table, c.column_name as `name`, %s as `type_name`, %s as `type`,
-            c.collation_name as `collation`, c.is_nullable as `nullable`, c.column_default as `default`,
-            c.column_comment as `comment`, c.generation_expression as `expression`, c.extra as `extra`
-        from information_schema.columns c where c.table_schema = schema()
-        order by c.table_name, c.ordinal_position
+        select table_name as phema_table, column_name as `name`, data_type as `type_name`, column_type as `type`,
+            collation_name as `collation`, is_nullable as `nullable`, column_default as `default`,
+            column_comment as `comment`, generation_expression as `expression`, extra as `extra`
+        from information_schema.columns where table_schema = schema()
+        order by table_name, ordinal_position
         SQL;
 
-    /**
-     * What newer releases report as "json" on MariaDB, which stores it as
-     * longtext. Binary, since the catalog takes "a" and "A" for one table.
-     */
-    private const string MARIADB_IS_JSON = <<<'SQL'
-        c.data_type = 'longtext' and exists (select 1 from information_schema.check_constraints k
-            where k.constraint_schema = schema() and k.table_name = c.table_name and binary k.table_name = binary c.table_name
-                and k.check_clause = concat('json_valid(`', replace(c.column_name, '`', '``'), '`)'))
+    private const string MARIADB_CHECKS = <<<'SQL'
+        select table_name as phema_table, check_clause as `clause`
+        from information_schema.check_constraints where constraint_schema = schema()
         SQL;
 
     /** The placeholder stands for what newer releases add to the join. */
@@ -106,7 +100,7 @@ final class TableListing
     {
         $this->columns ??= match ($this->connection->getDriverName()) {
             'pgsql' => $this->byTable(self::POSTGRES_COLUMNS),
-            'mysql', 'mariadb' => $this->byTable($this->mySqlColumns()),
+            'mysql', 'mariadb' => $this->mySqlColumns(),
             default => null,
         };
 
@@ -136,15 +130,43 @@ final class TableListing
         return $this->connection->getPostProcessor()->processForeignKeys($this->foreignKeys[$this->connection->getTablePrefix().$table] ?? []);
     }
 
-    private function mySqlColumns(): string
+    /**
+     * Newer releases report MariaDB's JSON, a longtext with a check, as "json".
+     * Their test for it is made here: inside the query the server reads all
+     * checks again for every column.
+     *
+     * @return array<array-key, list<array<string, mixed>>>
+     */
+    private function mySqlColumns(): array
     {
-        $json = str_contains($this->grammar()->compileColumns(null, 'phema'), 'json_valid');
+        $tables = $this->byTable(self::MYSQL_COLUMNS);
 
-        return sprintf(
-            self::MYSQL_COLUMNS,
-            $json ? 'if('.self::MARIADB_IS_JSON.", 'json', c.data_type)" : 'c.data_type',
-            $json ? 'if('.self::MARIADB_IS_JSON.", 'json', c.column_type)" : 'c.column_type',
-        );
+        if (! str_contains($this->grammar()->compileColumns(null, 'phema'), 'json_valid')) {
+            return $tables;
+        }
+
+        $checks = [];
+
+        foreach ($this->byTable(self::MARIADB_CHECKS) as $table => $rows) {
+            foreach ($rows as $row) {
+                // The catalog compares without regard to case.
+                if (is_string($row['clause'])) {
+                    $checks[$table][mb_strtolower($row['clause'])] = true;
+                }
+            }
+        }
+
+        foreach ($checks as $table => $clauses) {
+            $tables[$table] = array_map(function (array $column) use ($clauses): array {
+                $name = is_string($column['name']) ? str_replace('`', '``', $column['name']) : '';
+
+                return $column['type_name'] === 'longtext' && isset($clauses[mb_strtolower("json_valid(`{$name}`)")])
+                    ? [...$column, 'type_name' => 'json', 'type' => 'json']
+                    : $column;
+            }, $tables[$table] ?? []);
+        }
+
+        return $tables;
     }
 
     /**

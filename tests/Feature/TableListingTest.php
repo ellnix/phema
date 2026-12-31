@@ -119,6 +119,19 @@ foreach (array_intersect($plan->run, ['mysql', 'mariadb']) as $engine) {
         });
     });
 
+    it("calls the same {$engine} columns JSON as Laravel does", function () use ($engine) {
+        // Only MariaDB shows checks by table, and takes a column check for any column.
+        $ddl = <<<'SQL'
+            create table t (a json, B longtext check (json_valid(b)), `c``d` json, `ümlaut` json, plain longtext,
+                short text, other longtext check (json_valid(other) and other <> ''));
+            create table u (a longtext, b longtext, constraint whole check (json_valid(a)));
+            SQL;
+
+        withListed($engine, $ddl, function (Connection $connection): void {
+            expect(expectListedAsLaravelDoes($connection))->toBe(2);
+        });
+    });
+
     it("cuts long {$engine} key lists where Laravel does", function () use ($engine) {
         $columns = array_map(fn (int $i): string => str_pad("part_{$i}_", 60, 'x'), range(1, 16));
         $list = implode(', ', $columns);
