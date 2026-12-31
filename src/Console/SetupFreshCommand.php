@@ -12,6 +12,7 @@ use Illuminate\Database\Console\WipeCommand;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\QueryException;
 use Phema\Dump\SchemaFile;
+use Phema\Dump\SchemaShape;
 use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
@@ -84,6 +85,17 @@ final class SetupFreshCommand extends Command
             return $this->refuse("{$unsafe} Nothing was dropped.");
         }
 
+        // Any other file is not run before the wipe: it may not bear running twice.
+        $checkable = SchemaShape::matches($file->source());
+
+        if (! $checkable) {
+            $this->components->warn(
+                'The schema file was changed by hand beyond what Phema can check before the wipe. '
+                .'If the load fails, the old tables are gone.',
+                OutputInterface::VERBOSITY_QUIET,
+            );
+        }
+
         $database = $target->database();
         $this->printScope($name, $target, $database);
 
@@ -108,6 +120,14 @@ final class SetupFreshCommand extends Command
 
         if ($mismatch !== null) {
             return $this->refuse("{$mismatch} Nothing was dropped.");
+        }
+
+        if ($checkable) {
+            try {
+                $loader->dryRun($load->connection($name), $schema);
+            } catch (LoadFailed $error) {
+                return $this->refuse("{$error->reason} Nothing was dropped.");
+            }
         }
 
         $wal = $target->usesWal();

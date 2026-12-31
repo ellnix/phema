@@ -106,13 +106,18 @@ final readonly class SchemaFile
                 throw new RuntimeException("Could not replace the schema file [{$path}]; the existing file was not changed.");
             }
 
-            if (function_exists('opcache_invalidate')) {
-                @opcache_invalidate($target, true);
-            }
+            $this->forgetCompiled($target);
         } catch (Throwable $error) {
             @unlink($temporary);
 
             throw $error;
+        }
+    }
+
+    private function forgetCompiled(string $path): void
+    {
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($path, true);
         }
     }
 
@@ -123,6 +128,10 @@ final readonly class SchemaFile
         if (! $this->files->isFile($path)) {
             throw new RuntimeException("Phema schema file [{$path}] is missing or is not a file.");
         }
+
+        // A dry run is decided by the file's text, so that is what has to be run,
+        // not an older copy that opcache keeps.
+        $this->forgetCompiled($path);
 
         try {
             $schema = (static fn (): mixed => require $path)();
@@ -135,6 +144,11 @@ final readonly class SchemaFile
         }
 
         return $schema;
+    }
+
+    public function source(): string
+    {
+        return $this->files->get($this->path());
     }
 
     /**
