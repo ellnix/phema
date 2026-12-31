@@ -116,7 +116,15 @@ foreach (array_intersect($plan->run, ['mysql', 'mariadb']) as $engine) {
             create table twin (c longtext, d int, e json, constraint lower_parent foreign key (d) references parent (id));
             SQL;
 
-        withListed($engine, $ddl, function (Connection $connection): void {
+        withListed($engine, 'select 1', function (Connection $connection) use ($ddl): void {
+            // A server that ignores case in table names holds no two that differ only in it.
+            if ($connection->scalar('select concat(@@lower_case_table_names)') !== '0') {
+                expect(fn () => Ddl::run($connection, $ddl))->toThrow(PDOException::class, 'already exists');
+
+                return;
+            }
+
+            Ddl::run($connection, $ddl);
             expect(expectListedAsLaravelDoes($connection))->toBe(3);
         });
     });
