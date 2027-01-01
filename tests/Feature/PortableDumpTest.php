@@ -4,17 +4,15 @@ declare(strict_types=1);
 
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Phema\Dump\SchemaFile;
-use Phema\Load\Loader;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\PortableLoad;
 use Phema\Tests\Support\TestDatabase;
 
 /*
  * Ordinary migrations on SQLite, dumped, must load on every other engine.
  */
-$plan = Engines::only('mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
     it("loads a SQLite dump on {$engine}", function () use ($engine) {
@@ -52,7 +50,7 @@ foreach ($plan->run as $engine) {
 
             expect(Artisan::call('phema:dump', ['--database' => $source->connection]))->toBe(0);
 
-            app(Loader::class)->load(DB::connection($target->connection), app(SchemaFile::class)->load());
+            PortableLoad::of($target, $path, 'posts_parent_id_foreign');
 
             $loaded = Schema::connection($target->connection);
 
