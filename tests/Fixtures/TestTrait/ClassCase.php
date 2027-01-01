@@ -42,6 +42,6 @@ final class ClassCase extends PreparedTestCase
         self::assertSame(1, DB::transactionLevel());
         self::assertSame(0, DB::table('load_parents')->count());
 
-        DB::table('load_parents')->insert(['id' => 1]);
+        DB::table('load_parents')->insertGetId([]);
     }
 }

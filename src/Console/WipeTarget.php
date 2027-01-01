@@ -312,7 +312,7 @@ final readonly class WipeTarget
      */
     private function tables(ExtensionTables $extensionTables): array
     {
-        $allowed = [...$extensionTables->in($this->connection), ...$this->kept()];
+        $allowed = [...$extensionTables->in($this->connection), ...$this->kept(), ...$this->keptForLedger()];
         $tables = [];
 
         foreach ($this->connection->getSchemaBuilder()->getTables($this->wipedSchemas()) as $table) {
@@ -331,7 +331,15 @@ final readonly class WipeTarget
     {
         $views = array_column($this->connection->getSchemaBuilder()->getViews($this->wipedSchemas()), 'schema_qualified_name');
 
-        return array_values(array_diff($views, $extensionTables->views($this->connection)));
+        return array_values(array_diff($views, $extensionTables->views($this->connection), $this->keptForLedger()));
+    }
+
+    /**
+     * @return list<string> What SQL Server keeps of dropped ledger tables.
+     */
+    private function keptForLedger(): array
+    {
+        return $this->connection->getDriverName() === 'sqlsrv' ? (new SqlServerWipe($this->connection))->keptForLedger() : [];
     }
 
     /**

@@ -163,6 +163,7 @@ final readonly class SchemaLoad
      *
      * @param  string  $override  The option that skips the guard in the command that was run.
      * @param  bool  $afterWipe  Advising to start over would name the command that is failing.
+     * @param  ?Closure(): void  $commit  Ends a transaction that the caller began, before success is said.
      */
     public function run(
         Connection $connection,
@@ -171,6 +172,7 @@ final readonly class SchemaLoad
         bool $ignoreTables,
         string $override = '--force',
         bool $afterWipe = false,
+        ?Closure $commit = null,
     ): bool {
         // A read server may lag behind, and Laravel 12 asks it whether a table exists.
         // Left set for the rest of the process, so that migrate has it too: it only
@@ -180,7 +182,7 @@ final readonly class SchemaLoad
         // The guard and the count read names. What Laravel runs after this, its
         // migrate, keeps the application's attributes.
         try {
-            return SessionSettings::fetching($connection, function () use ($connection, $schema, $components, $ignoreTables, $override): bool {
+            return SessionSettings::fetching($connection, function () use ($connection, $schema, $components, $ignoreTables, $override, $commit): bool {
                 $names = new ServerNames($connection);
                 $beforeTables = $this->guard($names, $ignoreTables, $override, $components);
                 $beforeRan = $this->ran($connection);
@@ -189,6 +191,10 @@ final readonly class SchemaLoad
 
                 $created = count(array_diff($this->loadedTables($names), $beforeTables));
                 $recorded = count(array_diff($this->ran($connection), $beforeRan));
+
+                if ($commit !== null) {
+                    $commit();
+                }
 
                 $components->info(sprintf(
                     'Loaded [%s]: %d %s created and %d %s recorded.',
