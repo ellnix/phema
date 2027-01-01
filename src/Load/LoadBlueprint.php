@@ -384,6 +384,7 @@ final class LoadBlueprint extends Blueprint
 
         $this->refuseGeneratedColumns();
         $this->refuseUnquotedEnumNames();
+        $this->refuseBackslashesInJsonPaths();
         $this->refuseWhatLeavesItsPlace();
 
         // SQL Server needs no ";" between statements, so only an expression's place protects.
@@ -663,6 +664,29 @@ final class LoadBlueprint extends Blueprint
     }
 
     /**
+     * Laravel puts the path of storedAsJson() and virtualAsJson() between
+     * quotes, where MySQL and MariaDB take a backslash for an escape, and the
+     * column would silently read another key.
+     */
+    private function refuseBackslashesInJsonPaths(): void
+    {
+        if (! in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true)) {
+            return;
+        }
+
+        foreach ($this->getColumns() as $column) {
+            foreach (['storedAsJson', 'virtualAsJson'] as $key) {
+                $path = $this->asString($column->get($key));
+
+                // Without "->" Laravel writes it as the SQL it is.
+                if (str_contains($path, '->') && str_contains($path, '\\')) {
+                    throw new RuntimeException("[{$this->asString($column->get('name'))}] ({$key}) has a backslash in a JSON path, which Laravel does not escape.");
+                }
+            }
+        }
+    }
+
+    /**
      * What the grammar writes into the SQL as it is: expressions, the names and
      * numbers it does not quote and the values of an enum. Foreign keys that
      * wait for the other tables are included.
@@ -832,6 +856,7 @@ final class LoadBlueprint extends Blueprint
 
     /**
      * MySQL consumes backslashes in SQL strings, unlike the file's PHP value.
+     * Column comments are left to Laravel, which escapes them itself.
      */
     private function escapeMySqlStrings(): void
     {
@@ -844,6 +869,16 @@ final class LoadBlueprint extends Blueprint
 
             if (is_string($default)) {
                 $column->set('default', str_replace('\\', '\\\\', $default));
+            }
+
+            // Those of enum() and set(), in which the file has only the quotes doubled.
+            $allowed = $column->get('allowed');
+
+            if (is_array($allowed)) {
+                $column->set('allowed', array_map(
+                    fn (mixed $value): mixed => is_string($value) ? str_replace('\\', '\\\\', $value) : $value,
+                    $allowed,
+                ));
             }
         }
 

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On MySQL and MariaDB a load no longer changes `enum()` and `set()` values that contain a backslash: the server took it for an escape, so that `a\b` became `a` and a backspace. `phema:dump` wrote no such value for these or any other engine, so only a file edited by hand was affected. If such a file doubles the backslashes to make up for it, halve them again, or both are stored. A value in which only a backslash escaped a quote, such as `a\'b`, is now refused; write the quote twice, as in `a''b`. On these servers a load also refuses a backslash in the JSON path of `storedAsJson()` or `virtualAsJson()`, with which the column read another key.
 - `phema:load` and `phema:setup` now check and write the columns that a hand-edited schema file changes with `->change()`, and values it gives as objects such as `str()`, like those of new columns. Before, a raw default or generated expression in a changed column could do more to the table than its place allows, and a default or comment could be stored as other text than the file's. `phema:dump` writes neither.
 
 ## [0.3.0] - 2027-01-01

@@ -58,6 +58,31 @@ function fromSqlServer(string $engine, Closure $make, Closure $test): void
 }
 
 foreach ($source->run === [] ? [] : $targets->run as $engine) {
+    // MySQL and MariaDB would take the backslashes for escapes.
+    it("keeps the backslashes of enum values from a SQL Server dump on {$engine}", function () use ($engine) {
+        $values = ['a\\b', 'n\\n', 'c\\\\d', 'end\\', "q\\'r"];
+
+        fromSqlServer($engine, function (string $connection) use ($values): void {
+            Schema::connection($connection)->create('t', function (Blueprint $table) use ($values): void {
+                $table->increments('id');
+                $table->integer('k')->nullable();
+                // SQL Server's grammar writes the values as they are, so the quote is doubled here.
+                $table->enum('e', array_map(fn (string $value): string => str_replace("'", "''", $value), $values))->default('a\\b');
+            });
+        }, function (TestDatabase $to, Closure $load) use ($values): void {
+            $load();
+            $connection = DB::connection($to->connection);
+
+            foreach ($values as $value) {
+                $connection->table('t')->insert(['e' => $value]);
+            }
+
+            $connection->table('t')->insert(['k' => 1]);
+
+            expect($connection->table('t')->orderBy('id')->pluck('e')->all())->toBe([...$values, 'a\\b']);
+        });
+    });
+
     it("loads a SQL Server dump of ordinary migrations on {$engine}", function () use ($engine) {
         fromSqlServer($engine, function (string $connection): void {
             $schema = Schema::connection($connection);
