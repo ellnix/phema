@@ -27,6 +27,9 @@ if ($plan->run === []) {
     return;
 }
 
+/** For a user "reader"; servers before 2019 have no such permission. */
+const SEES_CLASSIFICATIONS = "if cast(serverproperty('ProductMajorVersion') as int) >= 15 exec('grant view any sensitivity classification to reader')";
+
 /**
  * Runs $test on a connection of a login of its own, whose user is "reader".
  * "$login" in $server stands for that login, which is gone afterwards, with
@@ -89,7 +92,7 @@ function asReader(string $grants, Closure $test, string $server = ''): void
 }
 
 it('reads everything for a user who may see it all', function (string $grants, string $server = '') {
-    asReader($grants, function (Connection $connection): void {
+    asReader($grants."\n".SEES_CLASSIFICATIONS, function (Connection $connection): void {
         $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'migrations');
         $columns = [];
 
@@ -113,30 +116,27 @@ it('reads everything for a user who may see it all', function (string $grants, s
     'db_owner with a denial' => ['alter role db_owner add member reader
         deny view definition on hidden to reader'],
     'VIEW DEFINITION on the database' => ['grant view definition to reader
-        grant select on migrations to reader
-        if cast(serverproperty(\'ProductMajorVersion\') as int) >= 15 exec(\'grant view any sensitivity classification to reader\')'],
+        grant select on migrations to reader'],
     'VIEW DEFINITION through a role' => ['create role outer_role
         create role inner_role
         alter role outer_role add member inner_role
         alter role inner_role add member reader
         grant view definition to outer_role
-        grant select on migrations to reader
-        if cast(serverproperty(\'ProductMajorVersion\') as int) >= 15 exec(\'grant view any sensitivity classification to reader\')'],
+        grant select on migrations to reader'],
     'a denial to a role the user is not in' => ['create role others
         grant view definition to reader
         grant select on migrations to reader
-        if cast(serverproperty(\'ProductMajorVersion\') as int) >= 15 exec(\'grant view any sensitivity classification to reader\')
         deny view definition on hidden to others
         deny control on schema::other to others'],
     'a denial of another permission' => ['grant view definition to reader
         grant select on migrations to reader
-        if cast(serverproperty(\'ProductMajorVersion\') as int) >= 15 exec(\'grant view any sensitivity classification to reader\')
         deny alter on hidden to reader
         deny insert on plain to public'],
 ]);
 
 it('stops for a user who may not see everything', function (string $grants, string $server = '') {
-    asReader($grants, function (Connection $connection): void {
+    // With the right to see classifications, so that nothing else stops them.
+    asReader($grants."\n".SEES_CLASSIFICATIONS, function (Connection $connection): void {
         foreach (['problems', 'indexes', 'columnFacts'] as $method) {
             expect(fn () => (new SqlServerInspector)->{$method}($connection))
                 ->toThrow(RuntimeException::class, 'GRANT VIEW DEFINITION TO [reader]');
@@ -219,9 +219,9 @@ it('stops where the default schema of the user does not exist', function () {
     });
 });
 
-// The second net, for a hiding that the check does not know of.
-it('stops at a definition that reads as NULL', function (string $grants) {
-    asReader($grants, function (Connection $connection): void {
+// The second net, for a hiding that the check does not know of. Each table has one kind of definition.
+it('stops at a definition that reads as NULL', function (string $table) {
+    asReader("create table {$table}\nGO\ngrant select on t to reader", function (Connection $connection): void {
         $check = new ReflectionMethod(SqlServerInspector::class, 'assertAllIsVisible');
         $read = new ReflectionMethod(SqlServerInspector::class, 'readColumns');
         $problems = [];
@@ -232,5 +232,7 @@ it('stops at a definition that reads as NULL', function (string $grants) {
             ->toThrow(RuntimeException::class, 'may not see the whole database');
     });
 })->with([
-    'defaults and computed columns' => ['grant select on plain to reader'],
+    'of a default' => ['t (a int default 5)'],
+    'of a computed column' => ['t (a int, b as (a + 1))'],
+    'of a check' => ["t (a nvarchar(255) check (a in (N'x')))"],
 ]);

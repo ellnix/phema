@@ -538,6 +538,7 @@ final class SqlServerInspector implements Inspector
                     'default' => [$bound, 'has a bound default object'],
                     'ansi_padding' => [$column['is_ansi_padded'] === '0' && in_array($type, self::PADDED_TYPES, true), 'was created with ANSI_PADDING off'],
                     'identity' => [$column['is_identity'] === '1' && [$column['phema_seed'], $column['phema_step']] !== ['1', '1'], 'counts from another start or by another step than 1'],
+                    'identity_type' => [$column['is_identity'] === '1' && in_array($type, ['decimal', 'numeric'], true), 'counts on a decimal, which the schema builder cannot express'],
                     'identity_replication' => [$column['phema_identity_not_for_replication'] === '1', 'has an identity that is not for replication'],
                 ] as $attribute => [$present, $reason]) {
                     if ($present) {

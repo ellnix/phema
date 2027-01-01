@@ -146,6 +146,7 @@ it('reports what Laravel cannot write', function (string $ddl, array $keys) {
     // Identity (2.4)
     'identity from another start' => ['create table t (a int identity(5, 1) primary key)', ['option:t.a.identity']],
     'identity by another step' => ['create table t (a int identity(1, 2) primary key)', ['option:t.a.identity']],
+    'identity on a decimal' => ['create table t (a decimal(10, 0) identity primary key)', ['option:t.a.identity_type']],
     'identity not for replication' => ['create table t (a int identity not for replication primary key)', ['option:t.a.identity_replication']],
     // Checks (2.5)
     'a check of another form' => ['create table t (a int check (a > 0), constraint named check (a < 10))', ['check:t.1', 'check:t.named']],
@@ -165,6 +166,8 @@ it('reports what Laravel cannot write', function (string $ddl, array $keys) {
         create index inc on t (a) include (b)
         create index fil on t (a) where a > 0
         create index des on t (a desc)', ['index:t.des', 'index:t.fil', 'index:t.inc']],
+    'a hypothetical index' => ['create table t (a int)
+        create index i on t (a) with (statistics_only = -1)', ['index:t.i']],
     'a disabled index' => ['create table t (a int)
         create index i on t (a)
         alter index i on t disable', ['index:t.i']],
@@ -294,6 +297,58 @@ it('reports what Laravel cannot write', function (string $ddl, array $keys) {
     'a table named as the diagram table' => ['create table sysdiagrams (a int)', ['table:sysdiagrams']],
 ]);
 
+it('reads a literal default as its value, and any other as the server\'s SQL', function () {
+    $columns = [
+        // Definition as written, and what is read: the default, and whether it is an expression.
+        'text' => ["nvarchar(20) default 'it''s'", "it's", false],
+        'unicode' => ["nvarchar(20) default N'日'", '日', false],
+        'number' => ['int default 5', '5', false],
+        'negative' => ['int default -5', '-5', false],
+        'quoted' => ["int default '5'", '5', false],
+        'big' => ['bigint default 9223372036854775807', '9223372036854775807', false],
+        'huge' => ['decimal(20,0) default 9223372036854775807', '9223372036854775807', false],
+        'decimal' => ['decimal(8,2) default 1.5', '1.5', false],
+        'bit' => ['bit default 0', '0', false],
+        'two' => ['bit default 2', '((2))', true],
+        'fraction' => ['int default 1.5', '((1.5))', true],
+        'exponent' => ['float default 1e10', '((1.0000000000000000e+010))', true],
+        'numbered' => ['nvarchar(5) default 5', '((5))', true],
+        'nothing' => ['int default null', null, false],
+        'called' => ['uniqueidentifier default newid()', '(newid())', true],
+        'joined' => ["nvarchar(20) default 'a' + 'b'", "('a'+'b')", true],
+        'bracketed' => ["nvarchar(20) default '[a].[b]'", '[a].[b]', false],
+    ];
+    $ddl = implode(', ', array_map(fn (string $name, array $column): string => "[{$name}] {$column[0]}", array_keys($columns), $columns));
+
+    SqlServerCatalog::with("create table t ({$ddl})", function (Connection $connection) use ($columns): void {
+        $facts = (new SqlServerInspector)->columnFacts($connection)['t'];
+
+        foreach ($columns as $name => [, $default, $expression]) {
+            expect([$name, $facts[$name]['default'] ?? null, $facts[$name]['defaultIsExpression'] ?? null])->toBe([$name, $default, $expression]);
+        }
+
+        expect(SqlServerCatalog::problemKeys($connection))->toBe([]);
+    });
+});
+
+it('reads a collation only where it differs from the database\'s', function () {
+    SqlServerCatalog::with('create table t (a nvarchar(5), b nvarchar(5) collate Latin1_General_BIN2)', function (Connection $connection): void {
+        expect(array_column((new SqlServerInspector)->columnFacts($connection)['t'], 'collation'))->toBe([null, 'Latin1_General_BIN2']);
+    });
+});
+
+it('takes a unique constraint for an index, and keys and enums added without checking old rows', function () {
+    SqlServerCatalog::with("create table p (id int primary key, a int constraint u unique)
+        create table t (p int, k nvarchar(255))
+        alter table t with nocheck add constraint f foreign key (p) references p, constraint c check (k in (N'x'))", function (Connection $connection): void {
+        $inspector = new SqlServerInspector;
+
+        expect(SqlServerCatalog::problemKeys($connection))->toBe([])
+            ->and(array_column($inspector->indexes($connection)['p'], 'kind', 'name'))->toBe(['primary' => 'primary', 'u' => 'unique'])
+            ->and($inspector->columnFacts($connection)['t']['k'])->toMatchArray(['enum' => ['x']]);
+    });
+});
+
 it('reports what only newer servers have', function (string $ddl, int $since, array $keys) {
     SqlServerCatalog::with('select 1', function (Connection $connection) use ($ddl, $since, $keys): void {
         // An older server has no such thing, and says so.
@@ -315,6 +370,8 @@ it('reports what only newer servers have', function (string $ddl, int $since, ar
         'option:t.ledger_start_transaction_id.generated_always', 'option:t.ledger_start_transaction_id.hidden',
         'table:t', 'view:t_Ledger',
     ]],
+    'a JSON index' => ['create table t (id int primary key, j json)
+        create json index i on t (j)', 17, ['index:t.i']],
     'an index optimised for sequential keys' => ['create table t (a int)
         create index i on t (a) with (optimize_for_sequential_key = on)', 15, ['index:t.i']],
 ]);
