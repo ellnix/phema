@@ -177,12 +177,16 @@ final class SchemaReader
     }
 
     /**
-     * The current schema, and on PostgreSQL the rest of the search path.
+     * The current schema, and the others that the dump has to name tables of.
      *
      * @return array{string, list<string>}
      */
     private function schemas(Connection $connection): array
     {
+        if ($connection->getDriverName() === 'sqlsrv') {
+            return $this->sqlServerSchemas($connection);
+        }
+
         if ($connection->getDriverName() !== 'pgsql') {
             return [
                 $connection->getSchemaBuilder()->getCurrentSchemaName()
@@ -201,6 +205,27 @@ final class SchemaReader
 
         // A search path may name pg_catalog, whose tables are the server's own.
         return [$schemas[0], array_values(array_diff(array_slice($schemas, 1), ['pg_catalog']))];
+    }
+
+    /**
+     * The user's default schema, and every other schema that holds a table: Laravel's
+     * wipe drops those too. Not Laravel's getCurrentSchemaName(), which is null for
+     * a schema called like "db_app".
+     *
+     * @return array{string, list<string>}
+     */
+    private function sqlServerSchemas(Connection $connection): array
+    {
+        $current = $connection->scalar('select schema_name()', [], false);
+
+        if (! is_string($current)) {
+            throw new RuntimeException('The user has no current schema in this SQL Server database; check the default schema of the user.');
+        }
+
+        $rows = $connection->selectFromWriteConnection('select distinct schema_name(schema_id) as name from sys.tables '
+            .'where is_ms_shipped = 0 and schema_id <> schema_id()');
+
+        return [$current, array_values(array_filter(array_map(fn (mixed $row): mixed => ((array) $row)['name'] ?? null, $rows), is_string(...)))];
     }
 
     /**
@@ -225,7 +250,9 @@ final class SchemaReader
                 continue;
             }
 
-            $problems[] = new Problem('table', null, $table['schema_qualified_name'], 'is in another schema of the search_path');
+            $problems[] = new Problem('table', null, $table['schema_qualified_name'], $connection->getDriverName() === 'sqlsrv'
+                ? 'is in another schema'
+                : 'is in another schema of the search_path');
         }
 
         return $problems;
