@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
 ### Added
 
 - A `Phema\Testing\RefreshDatabaseFromSchema` test trait, used like Laravel's `RefreshDatabase`, that prepares the test database from the schema file instead of running every migration.
 
 ### Changed
 
+- `phema:dump` is faster on PostgreSQL, MySQL and MariaDB, and so is the automatic update after a migration. Columns and foreign keys are read for all tables at once, and of these three only MySQL and MariaDB still send a query for each table.
 - MySQL and MariaDB write the same foreign key actions: `restrict` is left out on MySQL too, and MySQL writes `on delete no action` for the keys that need it on MariaDB. Schema files dumped from MySQL with such keys change once, and no longer carry `restrict` to PostgreSQL or SQLite.
 - `phema:setup:fresh` now checks a schema file as `phema:dump` writes it before it drops anything, so what Phema would refuse, such as an SQL expression added to it, leaves the old tables in place. A file changed by hand beyond that form is loaded as before, with a warning.
 
@@ -23,17 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On MySQL and MariaDB a foreign key could lose columns from the schema file without a message, or stop the dump, when its column names together were longer than `group_concat_max_len`.
 - On MariaDB 12, where two tables may have a foreign key of the same name, such keys came out twice or stopped the dump with Laravel 12 and early Laravel 13 releases.
 - On every engine, a foreign key on columns with a comma in their name was read as a key on other columns. With those columns ignored, the dump could write that key.
-
-## [0.2.1] - 2026-12-31
-
-### Changed
-
-- `phema:dump` is faster on PostgreSQL, MySQL and MariaDB, and so is the automatic update after a migration. Columns and foreign keys are read for all tables at once, and of these three only MySQL and MariaDB still send a query for each table. The schema file is the same as before.
-
-### Fixed
-
 - On MariaDB, unique indexes `using hash` no longer load as btree indexes. A file that asks for a hash index where a foreign key has no other index to use now fails to load; before, such a file could load with that index as btree.
-- On MariaDB, a schema file now loads where a foreign key with `on update cascade`, from a column that is not null to one that is nullable, needs `on delete no action`. `phema:dump` writes that action for such keys; other schema files do not change.
+- On MariaDB, a schema file now loads where a foreign key with `on update cascade`, from a column that is not null to one that is nullable, needs `on delete no action`. `phema:dump` writes that action for such keys.
 
 ## [0.2.0] - 2026-12-31
 
@@ -52,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The schema file is updated after migrations, by default in the local environment.
 - The `ignore` setting leaves named tables, columns, indexes and other objects out of the schema file.
 
-[Unreleased]: https://github.com/ellnix/phema/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/ellnix/phema/compare/v0.2.0...v0.2.1
+[Unreleased]: https://github.com/ellnix/phema/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ellnix/phema/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ellnix/phema/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ellnix/phema/releases/tag/v0.1.0
