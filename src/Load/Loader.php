@@ -32,11 +32,52 @@ final readonly class Loader
         SessionSettings::fetching($connection, function () use ($connection): void {
             $this->checkSqlMode($connection);
             $this->checkCurrentSchema($connection);
+            $this->currentSqlServerSchema($connection);
 
             if (PdoParser::misreadsPrefix($connection)) {
                 throw LoadFailed::prefix();
             }
         });
+    }
+
+    /**
+     * The schema new tables go into on SQL Server, which is what schema_name()
+     * says: Laravel hides some schemas from its own answer. A connection without
+     * a "database" setting is refused, since the server then picks the login's
+     * default, and so is a system database.
+     *
+     * @return ?string Null for another driver.
+     *
+     * @throws LoadFailed
+     */
+    public function currentSqlServerSchema(Connection $connection): ?string
+    {
+        if ($connection->getDriverName() !== 'sqlsrv') {
+            return null;
+        }
+
+        if ((string) $connection->getDatabaseName() === '') {
+            throw LoadFailed::unnamedDatabase((string) $connection->getName());
+        }
+
+        // The application's PDO attributes could change both the names and the nulls.
+        $row = SessionSettings::fetching($connection, fn (): array => (array) $connection->selectOne(
+            'select iif(db_id() <= 4, db_name(), null) as system_database, schema_name() as current_schema_name',
+            [],
+            false,
+        ));
+
+        if (is_string($row['system_database'] ?? null)) {
+            throw LoadFailed::systemDatabase($row['system_database'], (string) $connection->getName());
+        }
+
+        $schema = $row['current_schema_name'] ?? null;
+
+        if (! is_string($schema)) {
+            throw LoadFailed::currentSchema('SQL Server', 'schema_name()');
+        }
+
+        return $schema;
     }
 
     public function load(Connection $connection, PhemaSchema $schema): void
@@ -183,7 +224,7 @@ final readonly class Loader
         }
 
         if (! is_string($connection->scalar('select current_schema()', [], false))) {
-            throw LoadFailed::currentSchema();
+            throw LoadFailed::currentSchema('PostgreSQL', 'current_schema()');
         }
     }
 }
