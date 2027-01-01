@@ -278,8 +278,8 @@ The main cases:
 - views, triggers, functions, procedures and events
 - check constraints, other than the ones `enum()` creates
 - enum types, domains, sequences of their own, exclusion constraints, row-level security and table inheritance
-- on SQL Server, `varchar` and `char` columns (Laravel creates only `nvarchar` and `nchar`), `money`, `xml` and your own types, comments, and columns whose default or computed value uses a function of your own or a sequence
-- on SQL Server, indexes with `INCLUDE` columns, columnstore indexes, temporal, memory-optimised and ledger tables, statistics made by hand, synonyms, security policies and extended properties
+- on SQL Server, `varchar` and `char` columns (Laravel creates only `nvarchar` and `nchar`), `money`, `xml` and your own types, comments, enum columns with a collation of their own, and columns whose default or computed value uses a function of your own or a sequence
+- on SQL Server, indexes with `INCLUDE` columns, columnstore indexes, temporal, memory-optimised and ledger tables, statistics made by hand, synonyms, security policies, and extended properties on tables, their columns and their constraints
 - partitions and virtual tables
 - indexes on an expression, on part of a column, with a condition or in descending order
 - column types without an exact builder method, such as `longblob`, `bit`, `money`, arrays, `numeric` without a precision, or `varchar(100)` on SQLite
@@ -293,7 +293,7 @@ Phema reads only the connection's current database or schema and, with a table p
 
 **Use Laravel's [`schema:dump`](https://laravel.com/docs/migrations#squashing-migrations) instead** if your application depends on any of these, except on SQL Server, where Laravel has none. It uses the database's own dump tool and keeps far more, such as views, triggers and functions, in the SQL of that one engine. Scheduled events of MySQL and MariaDB are not included.
 
-SQL Server can hold comments, but Laravel's `comment()` writes none there, so a comment added in another way cannot be written into the file. To leave all comments out, add `option:*.comment` to `ignore`.
+SQL Server can hold comments, but Laravel's `comment()` writes none there, so a comment added in another way cannot be written into the file. To leave the comments of all tables and columns out, add `option:*.comment` to `ignore`. A comment on a constraint is reported as an extended property, such as `option:posts.posts_price_default.property.MS_Description`.
 
 ## Ignoring objects
 
@@ -344,6 +344,12 @@ When a table uses `geometry`, `geography` or `vector`, loading on PostgreSQL cre
 
 A team should dump from one engine. MySQL and MariaDB developers who run the same migrations, with `collation` set in the connection, get the same file, unless a migration uses raw expressions or declares `char(36)` itself. SQLite in particular does not keep string lengths, integer sizes or comments, so a file dumped there differs from one dumped on a server. Developers who run SQLite beside a team on another engine should [turn the automatic update off](#configuration).
 
+A file dumped on SQL Server needs care elsewhere:
+
+- `geography` columns become `geometry` on MySQL, MariaDB and SQLite. MySQL gives them SRID 4326.
+- `computed()` columns, and collations of SQL Server, load on SQL Server only.
+- A precision of 7, as in `dateTime('seen_at', 7)`, fails to load on MySQL and MariaDB.
+
 ### Loading into SQL Server
 
 A file from another engine may need changes by hand:
@@ -382,7 +388,7 @@ Dumped and loaded on the same engine, the structure is the same, except for this
 
 On another engine, `char(36)` from MySQL or older MariaDB becomes a native UUID column where there is one, which rejects other text, and `numeric` from SQLite becomes `decimal` with precision 38 and scale 10.
 
-Never preserved: auto-increment counters, the names of primary key, check, default and `NOT NULL` constraints, the order of indexes, grants and owners, tablespaces, comments on indexes and constraints, and the list of installed PostgreSQL extensions. On MySQL and MariaDB also not: index and column options that InnoDB accepts and ignores (`USING HASH`, `KEY_BLOCK_SIZE` on an index, `COLUMN_FORMAT`, `STORAGE`), `AUTOEXTEND_SIZE`, and an explicit `TRANSACTIONAL=1` on an Aria table. On SQL Server also not: filegroups and the `vardecimal` storage format.
+Never preserved: auto-increment counters, the names of primary key, check, default and `NOT NULL` constraints, the order of indexes, grants and owners, tablespaces, comments on indexes and constraints, and the list of installed PostgreSQL extensions. On MySQL and MariaDB also not: index and column options that InnoDB accepts and ignores (`USING HASH`, `KEY_BLOCK_SIZE` on an index, `COLUMN_FORMAT`, `STORAGE`), `AUTOEXTEND_SIZE`, and an explicit `TRANSACTIONAL=1` on an Aria table. On SQL Server also not: filegroups, the `vardecimal` storage format, and extended properties on the database, on schemas, on indexes and on other things than tables, columns and constraints.
 
 ## Database privileges
 
