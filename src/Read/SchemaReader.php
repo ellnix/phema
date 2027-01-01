@@ -69,7 +69,7 @@ final class SchemaReader
             }
         }
 
-        $problems = $this->otherSchemaProblems($connection, $others, $extensionTables, $migrationsTable);
+        $problems = $this->otherSchemaProblems($names, $others, $extensionTables, $migrationsTable);
 
         foreach ($inspector->problems($connection) as $problem) {
             $about = $problem->table ?? (in_array($problem->kind, ['table', 'partition', 'primary'], true) ? $problem->name : null);
@@ -233,8 +233,9 @@ final class SchemaReader
      * @param  list<string>  $extensionTables
      * @return list<Problem>
      */
-    private function otherSchemaProblems(Connection $connection, array $schemas, array $extensionTables, string $migrationsTable): array
+    private function otherSchemaProblems(ServerNames $names, array $schemas, array $extensionTables, string $migrationsTable): array
     {
+        $connection = $names->connection;
         if ($schemas === []) {
             return [];
         }
@@ -243,10 +244,10 @@ final class SchemaReader
         $problems = [];
 
         foreach ($connection->getSchemaBuilder()->getTables($schemas) as $table) {
-            $unprefixed = str_starts_with($table['name'], $prefix) ? substr($table['name'], strlen($prefix)) : $table['name'];
+            $unprefixed = $names->unprefixed($table['name'], $prefix) ?? $table['name'];
 
             if (in_array($table['schema_qualified_name'], $extensionTables, true)
-                || "{$table['schema']}.{$unprefixed}" === $migrationsTable) {
+                || $names->same("{$table['schema']}.{$unprefixed}", $migrationsTable)) {
                 continue;
             }
 

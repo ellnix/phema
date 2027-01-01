@@ -10,7 +10,9 @@ use Phema\Read\SqlServerInspector;
 use Phema\Read\TableListing;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\SqlServer;
 use Phema\Tests\Support\SqlServerCatalog;
+use Phema\Tests\Support\TestDatabase;
 
 /*
  * SQL Server answers a user who may not see something with less, not with an
@@ -32,36 +34,16 @@ const SEES_CLASSIFICATIONS = "if cast(serverproperty('ProductMajorVersion') as i
 
 /**
  * Runs $test on a connection of a login of its own, whose user is "reader".
- * "$login" in $server stands for that login, which is gone afterwards, with
- * what was denied to it at server level.
+ * "$login" in $server stands for that login. What is denied to it at server
+ * level goes with it.
  *
  * @param  Closure(Connection): void  $test
  */
 function asReader(string $grants, Closure $test, string $server = ''): void
 {
-    // Logins are shared by everyone on the server, so the name is this worktree's.
-    $login = Engines::databaseName('a').'_reader';
-    config(['database.connections.master' => Engines::connectionConfig('sqlsrv', 'master')]);
-    $master = DB::connection('master');
-    // The name is made here, and no statement of this file takes a parameter for one.
-    $run = fn (string $sql) => $master->getPdo()->exec($sql);
-    $dropLogin = function () use ($master, $login, $run): void {
-        DB::purge('reader');
-
-        foreach ($master->select('select session_id from sys.dm_exec_sessions where login_name = ?', [$login]) as $session) {
-            $id = ((array) $session)['session_id'];
-            $run('kill '.(is_numeric($id) ? $id : 0));
-        }
-
-        $run("if suser_id('{$login}') is not null drop login [{$login}]");
-    };
-
-    try {
-        $dropLogin();
-        $run("create login [{$login}] with password = 'Phema-password-1'");
-
+    SqlServer::withLogin(function (string $login, array $settings) use ($grants, $test, $server): void {
         if ($server !== '') {
-            $run(str_replace('$login', "[{$login}]", $server));
+            SqlServer::run(SqlServer::master(), str_replace('$login', "[{$login}]", $server));
         }
 
         SqlServerCatalog::with(<<<'SQL'
@@ -72,12 +54,9 @@ function asReader(string $grants, Closure $test, string $server = ''): void
             create table migrations (id int identity primary key, migration nvarchar(255) not null, batch int not null)
             create table plain (id int primary key, a int default 5, b as (a + 1), c nvarchar(255) check (c in (N'x')))
             create table hidden (id int primary key, a int default 7, d dbo.code)
-            SQL, function (Connection $connection, $database) use ($login, $grants, $test): void {
+            SQL, function (Connection $connection, TestDatabase $database) use ($login, $settings, $grants, $test): void {
             Ddl::run($connection, "create user reader for login [{$login}]\nGO\n{$grants}");
-            config(['database.connections.reader' => [
-                ...Engines::connectionConfig('sqlsrv', $database->name),
-                'username' => $login,
-            ]]);
+            config(['database.connections.reader' => [...Engines::connectionConfig('sqlsrv', $database->name), ...$settings]]);
 
             try {
                 $test(DB::connection('reader'));
@@ -85,10 +64,7 @@ function asReader(string $grants, Closure $test, string $server = ''): void
                 DB::purge('reader');
             }
         });
-    } finally {
-        $dropLogin();
-        DB::purge('master');
-    }
+    });
 }
 
 it('reads everything for a user who may see it all', function (string $grants, string $server = '') {

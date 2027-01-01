@@ -463,6 +463,37 @@ it('does not take a comment of an index for one of a column', function () {
     });
 });
 
+// The default collation of a server ignores case.
+it('reads all of a table under a prefix and a migrations table spelt otherwise', function () {
+    SqlServerCatalog::with('create schema other
+        GO
+        create table other.pre_migrations (id int identity primary key, migration nvarchar(255) not null, batch int not null)
+        create table pre_p (id int identity primary key)
+        create table pre_t (p int default 1 constraint k references pre_p)', function (Connection $connection): void {
+        $connection->setTablePrefix('PRE_');
+        $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'Other.Migrations');
+
+        expect($database->problems)->toBe([])
+            ->and(array_column($database->tables, 'name'))->toBe(['p', 't'])
+            ->and($database->tables[1]->columns[0]->default)->toBe('1')
+            ->and($database->tables[1]->foreignKeys[0]->table)->toBe('p')
+            ->and($database->tables[0]->indexes[0]->kind)->toBe('primary');
+    });
+});
+
+it('reads a database at compatibility level 100, where Laravel cannot list indexes and keys', function () {
+    SqlServerCatalog::with('select 1', function (Connection $connection): void {
+        builderTables($connection);
+        $connection->unprepared('alter database current set compatibility_level = 100');
+        $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'migrations');
+
+        expect($database->problems)->toBe([])
+            ->and(array_column($database->tables, 'name'))->toBe(['posts', 'users'])
+            ->and($database->tables[1]->indexes)->toHaveCount(4)
+            ->and($database->tables[0]->foreignKeys)->toHaveCount(2);
+    });
+});
+
 it('reads only the tables of the prefix, and reports objects of any name', function () {
     SqlServerCatalog::with('create table pre_t (a int check (a > 0))
         create table other (a varchar(1))
