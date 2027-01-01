@@ -72,6 +72,7 @@ function shape(Connection $connection): array
     $sql = match ($connection->getDriverName()) {
         'mysql', 'mariadb' => "select count(*) from information_schema.check_constraints where constraint_schema = database() and check_clause not like 'json_valid%'",
         'pgsql' => "select count(*) from pg_constraint where conrelid = 't'::regclass and contype <> 'n'",
+        'sqlsrv' => "select count(*) from sys.check_constraints where parent_object_id = object_id('t')",
         default => null,
     };
     // SQLite lists no checks, so they are counted as words of the definition, outside its strings.

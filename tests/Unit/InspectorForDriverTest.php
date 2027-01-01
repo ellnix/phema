@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\MariaDbConnection;
+use Illuminate\Database\MySqlConnection;
 use Phema\Engines;
 use Phema\Read\MySqlInspector;
 use Phema\Read\PostgresInspector;
@@ -17,7 +19,14 @@ use Phema\Translate\SqlServerTypes;
 
 function connectionFor(string $driver): Connection
 {
-    return new Connection(fn () => new PDO('sqlite::memory:'), '', '', ['driver' => $driver]);
+    // The type maps of MySQL and MariaDB ask the connection which server it is.
+    $class = match ($driver) {
+        'mysql' => MySqlConnection::class,
+        'mariadb' => MariaDbConnection::class,
+        default => Connection::class,
+    };
+
+    return new $class(fn () => new PDO('sqlite::memory:'), '', '', ['driver' => $driver]);
 }
 
 it('finds the classes registered for the driver', function (string $driver) {
