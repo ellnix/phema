@@ -20,6 +20,9 @@ use Phema\PdoParser;
 use Phema\SqlText;
 use RuntimeException;
 use Throwable;
+use UnitEnum;
+
+use function Illuminate\Support\enum_value;
 
 /**
  * Adapts a dumped schema to what each engine can execute safely.
@@ -59,6 +62,8 @@ final class LoadBlueprint extends Blueprint
     {
         try {
             $this->escapeMySqlStrings();
+            $this->writeSqlServerStrings();
+            $this->replaceRestrict();
             $this->encloseDefaults();
 
             $statements = $this->toSql();
@@ -375,10 +380,12 @@ final class LoadBlueprint extends Blueprint
         /** @var list<string> $statements */
         $unprepared = array_map(fn (string $sql): bool => PdoParser::misreads($this->connection, $sql), $statements);
 
+        $this->refuseGeneratedColumns();
         $this->refuseUnquotedEnumNames();
         $this->refuseWhatLeavesItsPlace();
 
-        if (in_array(true, $unprepared, true) || $this->emulatesPrepares()) {
+        // SQL Server needs no ";" between statements, so only an expression's place protects.
+        if ($this->connection->getDriverName() !== 'sqlsrv' && (in_array(true, $unprepared, true) || $this->emulatesPrepares())) {
             $this->refuseWhatEndsAStatement();
         }
 
@@ -509,8 +516,66 @@ final class LoadBlueprint extends Blueprint
 
             $sql = (string) $default->getValue($this->grammar);
 
-            if (SqlText::refusal($sql, $driver) === null && ! SqlText::isBareDefault($sql, $driver)) {
+            // SQL Server stores every default in parentheses, so there all of them can have theirs.
+            if (SqlText::refusal($sql, $driver) === null && ($driver === 'sqlsrv' || ! SqlText::isBareDefault($sql, $driver))) {
                 $column->set('default', $this->enclosed($sql));
+            }
+        }
+    }
+
+    /**
+     * Laravel quotes a default without N, and it would pass through the code
+     * page of the database. As an expression it is also held to what SQL
+     * Server would lose from a string.
+     */
+    private function writeSqlServerStrings(): void
+    {
+        if ($this->connection->getDriverName() !== 'sqlsrv') {
+            return;
+        }
+
+        foreach ($this->getAddedColumns() as $column) {
+            $default = $column->get('default');
+            $default = $default instanceof UnitEnum ? enum_value($default) : $default;
+
+            if (is_string($default) && preg_match('/[^\x00-\x7F]|\\\\[\r\n]/', $default) === 1) {
+                $column->set('default', $this->enclosed("N'".str_replace("'", "''", $default)."'"));
+            }
+        }
+    }
+
+    /**
+     * SQL Server has no "restrict". Its "no action" is checked when the
+     * statement ends, which for a row means the same.
+     */
+    private function replaceRestrict(): void
+    {
+        if ($this->connection->getDriverName() !== 'sqlsrv') {
+            return;
+        }
+
+        foreach ($this->commands as $command) {
+            foreach (['onDelete', 'onUpdate'] as $action) {
+                if ($command->get('name') === 'foreign' && strcasecmp($this->asString($command->get($action)), 'restrict') === 0) {
+                    $command->set($action, 'no action');
+                }
+            }
+        }
+    }
+
+    /**
+     * Laravel's grammar for SQL Server ignores storedAs() and virtualAs() and
+     * would create an ordinary column, which stays empty.
+     */
+    private function refuseGeneratedColumns(): void
+    {
+        if ($this->connection->getDriverName() !== 'sqlsrv') {
+            return;
+        }
+
+        foreach ($this->getAddedColumns() as $column) {
+            if (array_filter(['storedAs', 'virtualAs', 'storedAsJson', 'virtualAsJson'], fn (string $key): bool => $column->get($key) !== null) !== []) {
+                throw new RuntimeException("Laravel cannot write the generated column [{$this->asString($column->get('name'))}] on SQL Server.");
             }
         }
     }
@@ -570,7 +635,7 @@ final class LoadBlueprint extends Blueprint
         foreach ($this->getAddedColumns() as $column) {
             $name = $column->get('name');
 
-            if ($column->get('type') === 'enum' && is_string($name) && str_contains($name, '"') && in_array($driver, ['pgsql', 'sqlite'], true)) {
+            if ($column->get('type') === 'enum' && is_string($name) && str_contains($name, '"') && in_array($driver, ['pgsql', 'sqlite', 'sqlsrv'], true)) {
                 throw new RuntimeException("Laravel cannot write the enum column [{$name}], whose name has a double quote.");
             }
         }
@@ -616,7 +681,7 @@ final class LoadBlueprint extends Blueprint
                         // A foreign key's is an action, a column's the time of the change.
                         $key === 'onUpdate' => $definition instanceof ForeignKeyDefinition ? 'action' : 'update',
                         $key === 'onDelete' => 'action',
-                        in_array($key, ['storedAs', 'virtualAs', 'storedAsJson', 'virtualAsJson', 'generatedAs', 'definition'], true) => 'expression',
+                        in_array($key, ['storedAs', 'virtualAs', 'storedAsJson', 'virtualAsJson', 'generatedAs', 'definition', 'expression'], true) => 'expression',
                         in_array($key, ['collation', 'charset', 'algorithm', 'language', 'subtype', 'lock'], true) => 'name',
                         in_array($key, ['length', 'precision', 'total', 'places', 'srid', 'dimensions'], true) => 'number',
                         // A column's first counter value, which MySQL gets in a statement of its own.
