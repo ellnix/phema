@@ -14,7 +14,7 @@ use RuntimeException;
 final readonly class EngineSelection
 {
     /** @var list<string> */
-    public const array SUPPORTED = ['sqlite', 'mysql', 'mariadb', 'pgsql'];
+    public const array SUPPORTED = ['sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv'];
 
     /**
      * @param  array<string, string|false>  $env
@@ -54,8 +54,7 @@ final readonly class EngineSelection
                 if ($error === null) {
                     $run[] = $engine;
                 } else {
-                    $service = $engine === 'pgsql' ? 'postgres' : $engine;
-                    $skip[$engine] = "{$engine} is not reachable: {$error}. Start it with: docker compose up -d --wait {$service}";
+                    $skip[$engine] = "{$engine} is not reachable: {$error}. {$this->remedy($engine, $error)}";
                 }
             }
 
@@ -70,6 +69,30 @@ final readonly class EngineSelection
         }
 
         return new EnginePlan($requested, []);
+    }
+
+    /**
+     * Starting a server helps only where PHP has what it takes to talk to it.
+     */
+    private function remedy(string $engine, string $error): string
+    {
+        if (str_contains($error, 'could not find driver')) {
+            $extension = $engine === 'mariadb' ? 'mysql' : $engine;
+
+            return "Install the PHP extension pdo_{$extension}.";
+        }
+
+        if (str_contains($error, 'requires the Microsoft ODBC Driver')) {
+            return 'Install msodbcsql18, which pdo_sqlsrv does not bring.';
+        }
+
+        $service = match ($engine) {
+            'pgsql' => 'postgres',
+            'sqlsrv' => 'sqlserver',
+            default => $engine,
+        };
+
+        return "Start it with: docker compose up -d --wait {$service}";
     }
 
     /**

@@ -10,7 +10,7 @@ use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\TestDatabase;
 use Phema\Tests\Support\VersionExpectations;
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 test('per-worktree database names use a hash of the worktree path, the Pest worker and a or b', function () {
     $root = realpath(dirname(__DIR__, 2));
@@ -110,7 +110,7 @@ foreach ($plan->run as $engine) {
                 }
 
                 $expectedFolding = $expectations->lowerCaseTableNames();
-                if ($expectedFolding !== null && $engine !== 'pgsql') {
+                if ($expectedFolding !== null && in_array($engine, ['mysql', 'mariadb'], true)) {
                     $folding = DB::connection($a->connection)->scalar('select concat(@@lower_case_table_names)');
                     expect($folding)->toBe($expectedFolding);
                 }

@@ -185,6 +185,53 @@ jobs:
       - name: Run tests
         run: vendor/bin/pest --ci --fail-on-skipped
 
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PHEMA_TEST_ENGINES: sqlsrv
+      PHEMA_SQLSERVER_IMAGE: mcr.microsoft.com/mssql/server:2022-latest
+      PHEMA_EXPECTED_LARAVEL: '13'
+      PHEMA_EXPECTED_SERVER_VERSION: '16'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4'
+          coverage: none
+          extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite, pdo_sqlsrv
+          tools: composer:v2
+      # setup-php installs the extension, but not the ODBC driver it connects with.
+      - name: Install the ODBC driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          repository="packages.microsoft.com/ubuntu/$VERSION_ID/prod"
+          # A second entry for it, signed by another keyring, makes apt refuse both.
+          if ! grep -rqsE "^(deb |URIs:).*$repository" /etc/apt/sources.list /etc/apt/sources.list.d; then
+            keys="$(mktemp -d)"
+            # Microsoft signs the repository for 24.04 with the first key, for 26.04 with the second.
+            for key in microsoft microsoft-2025; do
+              curl -fsSL --retry 3 "https://packages.microsoft.com/keys/$key.asc" | gpg --dearmor > "$keys/$key.gpg"
+            done
+            cat "$keys"/*.gpg | sudo tee /usr/share/keyrings/phema-microsoft.gpg > /dev/null
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/phema-microsoft.gpg] https://$repository $VERSION_CODENAME main" \
+              | sudo tee /etc/apt/sources.list.d/phema-microsoft.list > /dev/null
+          fi
+          # Without this a failed download is only a warning.
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18
+          odbcinst -q -d -n 'ODBC Driver 18 for SQL Server'
+      - name: Start database
+        run: docker compose up -d --wait sqlserver
+      - name: Install dependencies
+        run: composer update --with "laravel/framework:13.*" --with "orchestra/testbench:11.*" --no-interaction --prefer-dist
+      - name: Run tests
+        run: vendor/bin/pest --ci --fail-on-skipped
+
   portable:
     runs-on: ubuntu-latest
     timeout-minutes: 15

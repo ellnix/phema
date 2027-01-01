@@ -77,11 +77,13 @@ final class Engines
             $dsn = match ($engine) {
                 'mysql', 'mariadb' => sprintf('mysql:host=%s;port=%d', $server['host'], $server['port']),
                 'pgsql' => sprintf('pgsql:host=%s;port=%d;dbname=postgres;connect_timeout=1', $server['host'], $server['port']),
+                // pdo_sqlsrv has no timeout attribute.
+                'sqlsrv' => self::sqlServerDsn($server, 1),
                 default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
             };
 
             $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION];
-            if ($engine !== 'pgsql') {
+            if (in_array($engine, ['mysql', 'mariadb'], true)) {
                 $options[PDO::ATTR_TIMEOUT] = 1;
             }
 
@@ -125,6 +127,22 @@ final class Engines
                 'prefix_indexes' => true,
                 'search_path' => 'public',
                 'sslmode' => 'prefer',
+            ];
+        }
+
+        if ($engine === 'sqlsrv') {
+            return [
+                'driver' => 'sqlsrv',
+                'host' => $server['host'],
+                'port' => $server['port'],
+                'database' => $database,
+                'username' => $server['user'],
+                'password' => $server['password'],
+                'charset' => 'utf8',
+                'prefix' => '',
+                'prefix_indexes' => true,
+                // The container signs its own certificate.
+                'trust_server_certificate' => true,
             ];
         }
 
@@ -181,6 +199,7 @@ final class Engines
         match ($engine) {
             'mysql', 'mariadb' => $pdo->exec("CREATE DATABASE `{$name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"),
             'pgsql' => $pdo->exec("CREATE DATABASE \"{$name}\""),
+            'sqlsrv' => $pdo->exec("CREATE DATABASE [{$name}]"),
             default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
         };
     }
@@ -201,8 +220,34 @@ final class Engines
         match ($engine) {
             'mysql', 'mariadb' => $pdo->exec("DROP DATABASE IF EXISTS `{$name}`"),
             'pgsql' => $pdo->exec("DROP DATABASE IF EXISTS \"{$name}\" WITH (FORCE)"),
+            'sqlsrv' => self::dropSqlServerDatabase($pdo, $name),
             default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
         };
+    }
+
+    /**
+     * SQL Server drops no database that a session is in, so the sessions are
+     * thrown out first.
+     */
+    private static function dropSqlServerDatabase(PDO $pdo, string $name): void
+    {
+        $statement = $pdo->prepare('select db_id(?)');
+        $statement->execute([$name]);
+
+        if ($statement->fetchColumn() === null) {
+            return;
+        }
+
+        $pdo->exec("ALTER DATABASE [{$name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE");
+        $pdo->exec("DROP DATABASE [{$name}]");
+    }
+
+    /**
+     * @param  array{host: string, port: int, user: string, password: string}  $server
+     */
+    private static function sqlServerDsn(array $server, int $loginTimeout): string
+    {
+        return sprintf('sqlsrv:Server=%s,%d;LoginTimeout=%d;TrustServerCertificate=1', $server['host'], $server['port'], $loginTimeout);
     }
 
     private static function adminPdo(string $engine): PDO
@@ -212,11 +257,12 @@ final class Engines
         $dsn = match ($engine) {
             'mysql', 'mariadb' => sprintf('mysql:host=%s;port=%d', $server['host'], $server['port']),
             'pgsql' => sprintf('pgsql:host=%s;port=%d;dbname=postgres', $server['host'], $server['port']),
+            'sqlsrv' => self::sqlServerDsn($server, 15),
             default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
         };
 
         $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION];
-        if ($engine !== 'pgsql') {
+        if (in_array($engine, ['mysql', 'mariadb'], true)) {
             $options[PDO::ATTR_TIMEOUT] = 5;
         }
 
@@ -232,14 +278,19 @@ final class Engines
             'mysql' => (int) (getenv('PHEMA_MYSQL_PORT') ?: 13306),
             'mariadb' => (int) (getenv('PHEMA_MARIADB_PORT') ?: 13307),
             'pgsql' => (int) (getenv('PHEMA_POSTGRES_PORT') ?: 15432),
+            'sqlsrv' => (int) (getenv('PHEMA_SQLSERVER_PORT') ?: 11433),
             default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
         };
 
         return [
             'host' => '127.0.0.1',
             'port' => $port,
-            'user' => $engine === 'pgsql' ? 'phema' : 'root',
-            'password' => 'phema',
+            'user' => match ($engine) {
+                'pgsql' => 'phema',
+                'sqlsrv' => 'sa',
+                default => 'root',
+            },
+            'password' => $engine === 'sqlsrv' ? 'Phema-password-1' : 'phema',
         ];
     }
 
