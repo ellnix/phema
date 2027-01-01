@@ -6,18 +6,39 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Phema\Load\Loader;
+use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\TestDatabase;
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
     test("{$engine}: one schema file loads with the whole common structure", function () use ($engine) {
         $database = TestDatabase::fresh($engine);
 
         try {
-            $schema = require __DIR__.'/../Fixtures/portable_schema.php';
+            $file = __DIR__.'/../Fixtures/portable_schema.php';
+
+            // SQL Server allows no key that changes rows of its own table. A load leaves
+            // the actions to the server, so such a file has to be changed by hand.
+            if ($engine === 'sqlsrv') {
+                $whole = require $file;
+
+                if (! $whole instanceof PhemaSchema) {
+                    throw new RuntimeException('The portable fixture must return a PhemaSchema.');
+                }
+
+                expect(fn () => app(Loader::class)->load(DB::connection($database->connection), $whole))
+                    ->toThrow(LoadFailed::class, 'portable_nodes_parent_id_foreign')
+                    ->and(Schema::connection($database->connection)->hasTable('portable_parents'))->toBeFalse();
+
+                $changed = str_replace("->onDelete('set null')->onUpdate('cascade')", '', (string) file_get_contents($file));
+                $file = sys_get_temp_dir().'/'.$database->name.'.portable.php';
+                file_put_contents($file, $changed);
+            }
+
+            $schema = require $file;
 
             if (! $schema instanceof PhemaSchema) {
                 throw new RuntimeException('The portable fixture must return a PhemaSchema.');
@@ -61,6 +82,16 @@ foreach ($plan->run as $engine) {
                     'timestamp', 'timestamptz', 'int4', 'bytea', 'bytea', 'uuid', 'bpchar', 'inet',
                     'macaddr', 'json', 'jsonb', 'varchar', 'varchar', 'float8', 'timestamp', 'timestamptz',
                     'time', 'bytea', 'int4', 'varchar', 'bool', 'varchar', 'varchar', 'varchar', 'varchar', 'varchar',
+                ],
+                // The length in bytes is Laravel's; the names are what counts here.
+                'sqlsrv' => [
+                    'bigint', 'nchar', 'nvarchar', 'nvarchar', 'nvarchar', 'nvarchar', 'nvarchar',
+                    'tinyint', 'smallint', 'int', 'int', 'bigint', 'tinyint', 'smallint', 'int', 'int',
+                    'bigint', 'real', 'float', 'decimal', 'bit', 'date', 'datetime', 'datetimeoffset',
+                    'time', 'time', 'datetime', 'datetimeoffset', 'int', 'varbinary', 'binary',
+                    'uniqueidentifier', 'nchar', 'nvarchar', 'nvarchar', 'nvarchar', 'nvarchar', 'nvarchar',
+                    'nvarchar', 'float', 'datetime2', 'datetimeoffset', 'time', 'varbinary', 'int',
+                    'nvarchar', 'bit', 'nvarchar', 'nvarchar', 'nvarchar', 'nvarchar', 'nvarchar',
                 ],
                 'sqlite' => [
                     'integer', 'varchar', 'varchar', 'text', 'text', 'text', 'text', 'integer',
@@ -131,14 +162,32 @@ foreach ($plan->run as $engine) {
 
             $node = $builder->getForeignKeys('portable_nodes');
             expect(data_get($node[0] ?? null, 'foreign_table'))->toBe('portable_nodes')
-                ->and(data_get($node[0] ?? null, 'on_delete'))->toBe('set null')
-                ->and(data_get($node[0] ?? null, 'on_update'))->toBe('cascade');
+                ->and(data_get($node[0] ?? null, 'on_delete'))->toBe($engine === 'sqlsrv' ? 'no action' : 'set null')
+                ->and(data_get($node[0] ?? null, 'on_update'))->toBe($engine === 'sqlsrv' ? 'no action' : 'cascade');
 
             $restricted = $builder->getForeignKeys('portable_restricted_children');
-            expect(data_get($restricted[0] ?? null, 'on_delete'))->toBe('restrict');
+            expect(data_get($restricted[0] ?? null, 'on_delete'))->toBe($engine === 'sqlsrv' ? 'no action' : 'restrict');
 
-            $connection->table('portable_parents')->insert(['id' => 1]);
+            // SQL Server takes a value for a counting column only when told to.
+            $insert = function (string $table, array $row) use ($connection, $engine): void {
+                if ($engine === 'sqlsrv') {
+                    $connection->getPdo()->exec("set identity_insert [{$table}] on");
+                }
+
+                $connection->table($table)->insert($row);
+
+                if ($engine === 'sqlsrv') {
+                    $connection->getPdo()->exec("set identity_insert [{$table}] off");
+                }
+            };
+            $insert('portable_parents', ['id' => 1]);
             $row = (array) $connection->table('portable_parents')->where('id', 1)->first();
+
+            // SQL Server writes every digit of a fraction of a second.
+            if ($engine === 'sqlsrv') {
+                $row = array_map(fn (mixed $value): mixed => is_string($value) && preg_match('/:\d\d\.\d+/', $value) === 1
+                    ? preg_replace('/\.0+(?!\d)|(\.\d*?[1-9])0+(?!\d)/', '$1', $value) : $value, $row);
+            }
 
             expect($row['char_code'])->toBe('AA')
                 ->and($row['name'])->toBe('unknown')
@@ -186,8 +235,8 @@ foreach ($plan->run as $engine) {
             $connection->table('portable_notes')->insert(['parent_id' => 1, 'position' => 1]);
             $connection->table('portable_composite_parents')->insert(['id' => 1, 'part_id' => 2]);
             $connection->table('portable_composite_children')->insert(['parent_id' => 1, 'part_id' => 2]);
-            $connection->table('portable_nodes')->insert(['id' => 1]);
-            $connection->table('portable_nodes')->insert(['id' => 2, 'parent_id' => 1]);
+            $insert('portable_nodes', ['id' => 1]);
+            $insert('portable_nodes', ['id' => 2, 'parent_id' => 1]);
             $connection->table('portable_restricted_children')->insert(['parent_id' => 1]);
             $connection->table('portable_uuid_keys')->insert(['id' => '00000000-0000-0000-0000-000000000000']);
 
@@ -203,7 +252,11 @@ foreach ($plan->run as $engine) {
                 ->toThrow(QueryException::class);
 
             $migrations = $connection->table('migrations')->orderBy('batch')->get(['migration', 'batch'])
-                ->map(fn (object $row): array => (array) $row)->all();
+                // SQL Server's driver returns numbers as strings.
+                ->map(fn (object $row): array => array_map(
+                    fn (mixed $value): mixed => $engine === 'sqlsrv' && is_numeric($value) ? (int) $value : $value,
+                    (array) $row,
+                ))->all();
             expect($migrations)->toBe([
                 ['migration' => '2024_01_01_000000_create_portable_parents_table', 'batch' => 1],
                 ['migration' => '2024_01_01_000001_create_portable_children_table', 'batch' => 2],
@@ -211,6 +264,8 @@ foreach ($plan->run as $engine) {
                 ['migration' => '2024_01_01_000003_create_remaining_portable_tables', 'batch' => 4],
             ]);
         } finally {
+            $copy = sys_get_temp_dir().'/'.$database->name.'.portable.php';
+            is_file($copy) && unlink($copy);
             TestDatabase::dropAll([$database]);
         }
     });

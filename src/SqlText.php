@@ -17,13 +17,23 @@ final class SqlText
 
     private const string WORD = '~\G[A-Za-z_\x80-\xff][A-Za-z0-9_$\x80-\xff]*+~';
 
+    /** SQL Server takes "1e" and "1e-" for whole numbers, so a sign there starts no comment. */
+    private const string SQLSRV_NUMBER = '~\G(?:0[xX][0-9a-fA-F]*+|(?:\d++(?:\.\d*+)?|\.\d++)(?:[eE][+-]?\d*+)?)~';
+
+    private const string SQLSRV_WORD = '~\G[A-Za-z_@#\x80-\xff][A-Za-z0-9_@#$\x80-\xff]*+~';
+
+    private const string NON_ASCII = '/[^\x00-\x7F]/';
+
+    /** SQL Server drops both from a string. */
+    private const string CONTINUED_LINE = '/\\\\[\r\n]/';
+
     /** All but tab, line feed, vertical tab, form feed and carriage return; DEL included. */
     private const string CONTROL = '/[\x00-\x08\x0E-\x1F\x7F]/';
 
     /** SQLite does not take a vertical tab for a space either. */
     private const string SQLITE_CONTROL = '/[\x00-\x08\x0B\x0E-\x1F\x7F]/';
 
-    private const array DRIVERS = ['mysql', 'mariadb', 'pgsql', 'sqlite'];
+    private const array DRIVERS = ['mysql', 'mariadb', 'pgsql', 'sqlite', 'sqlsrv'];
 
     /**
      * Why the text could reach beyond the place it is copied to, or null when
@@ -48,14 +58,26 @@ final class SqlText
         // What closes each parenthesis, and on PostgreSQL each bracket, that is open.
         $closers = [];
         $escapeString = false;
+        $previous = null;
 
-        foreach (self::tokens($sql, $driver) as ['kind' => $kind, 'text' => $text, 'open' => $open]) {
+        foreach (self::tokens($sql, $driver) as ['kind' => $kind, 'text' => $text, 'offset' => $offset, 'open' => $open]) {
             if ($open) {
                 return match ($kind) {
                     'comment' => 'leaves a comment open',
                     'quoted' => 'leaves a quoted name open, or one that reads differently with ANSI_QUOTES',
                     default => 'leaves a string open',
                 };
+            }
+
+            if ($driver === 'sqlsrv') {
+                $national = $previous !== null && $previous['text'] === 'N' && $previous['offset'] === $offset - 1;
+                $reason = self::sqlServerRefusal($kind, $text, $national);
+
+                if ($reason !== null) {
+                    return $reason;
+                }
+
+                $previous = ['text' => $text, 'offset' => $offset];
             }
 
             // Servers disagree about these, and with this reader, on what they are.
@@ -122,6 +144,34 @@ final class SqlText
     }
 
     /**
+     * What SQL Server would change or read elsewhere, whatever the parentheses say.
+     */
+    private static function sqlServerRefusal(string $kind, string $text, bool $national): ?string
+    {
+        if ($kind === 'string') {
+            if (preg_match(self::CONTINUED_LINE, $text) === 1) {
+                return 'has a backslash before a line break in a string, where both would be lost';
+            }
+
+            // It passes through the code page of the database, which may lack them.
+            return ! $national && preg_match(self::NON_ASCII, $text) === 1
+                ? 'has a non-ASCII character in a string without N' : null;
+        }
+
+        if ($kind === 'quoted') {
+            return null;
+        }
+
+        // The server takes some of them for spaces.
+        if (preg_match(self::NON_ASCII, $text) === 1) {
+            return 'has a non-ASCII character outside a string';
+        }
+
+        // Braces are ODBC's escapes, and "$-" is a number.
+        return $kind === 'punct' && in_array($text, ['\\', '{', '}', '$'], true) ? "has a \"{$text}\" outside a string" : null;
+    }
+
+    /**
      * Whether a default may be written without parentheses: it is already one
      * parenthesised group, or a single literal or keyword. Comments aside.
      */
@@ -185,9 +235,9 @@ final class SqlText
     {
         $literal = "'{$value}'";
 
-        // MySQL and MariaDB get a statement with its length; the others stop at a NUL. SQL Server,
-        // whose expressions this cannot read, quotes a string as the standard does.
-        if (! in_array($driver, [...self::DRIVERS, 'sqlsrv'], true) || (str_contains($value, "\0") && $driver !== 'mysql' && $driver !== 'mariadb')) {
+        // MySQL and MariaDB get a statement with its length; the others stop at a NUL.
+        if (! in_array($driver, self::DRIVERS, true) || (str_contains($value, "\0") && $driver !== 'mysql' && $driver !== 'mariadb')
+            || ($driver === 'sqlsrv' && preg_match(self::CONTINUED_LINE, $value) === 1)) {
             return false;
         }
 
@@ -227,11 +277,11 @@ final class SqlText
             } elseif (($mysql && $char === '#')
                 || ($char === '-' && $next === '-' && (! $mysql || self::startsMySqlComment($sql[$at + 2] ?? ' ')))) {
                 $kind = 'comment';
-                $end = $at + strcspn($sql, $driver === 'pgsql' ? "\r\n" : "\n", $at);
+                $end = $at + strcspn($sql, $driver === 'pgsql' || $driver === 'sqlsrv' ? "\r\n" : "\n", $at);
                 $open = $end === $length;
             } elseif ($char === '/' && $next === '*') {
                 $kind = 'comment';
-                [$end, $open] = self::blockComment($sql, $at, nests: $driver === 'pgsql');
+                [$end, $open] = self::blockComment($sql, $at, nests: $driver === 'pgsql' || $driver === 'sqlsrv');
             } elseif ($char === "'") {
                 $kind = 'string';
                 [$end, $open] = self::enclosed($sql, $at + 1, "'", escapes: $mysql);
@@ -246,6 +296,9 @@ final class SqlText
             } elseif ($char === '`' && ($mysql || $driver === 'sqlite')) {
                 $kind = 'quoted';
                 [$end, $open] = self::enclosed($sql, $at + 1, '`', escapes: false);
+            } elseif ($char === '[' && $driver === 'sqlsrv') {
+                $kind = 'quoted';
+                [$end, $open] = self::enclosed($sql, $at + 1, ']', escapes: false);
             } elseif ($char === '[' && $driver === 'sqlite') {
                 $kind = 'quoted';
                 $close = strpos($sql, ']', $at + 1);
@@ -260,10 +313,10 @@ final class SqlText
             } elseif ($driver === 'sqlite' && ($char === 'x' || $char === 'X') && $next === "'" && ($close = strpos($sql, "'", $at + 2)) !== false) {
                 $kind = 'blob';
                 $end = $close + 1;
-            } elseif (preg_match(self::NUMBER, $sql, $match, 0, $at) === 1) {
+            } elseif (preg_match($driver === 'sqlsrv' ? self::SQLSRV_NUMBER : self::NUMBER, $sql, $match, 0, $at) === 1) {
                 $kind = 'number';
                 $end = $at + strlen($match[0]);
-            } elseif (preg_match(self::WORD, $sql, $match, 0, $at) === 1) {
+            } elseif (preg_match($driver === 'sqlsrv' ? self::SQLSRV_WORD : self::WORD, $sql, $match, 0, $at) === 1) {
                 $kind = 'word';
                 $end = $at + strlen($match[0]);
             } else {

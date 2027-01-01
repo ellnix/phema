@@ -49,6 +49,7 @@ test('a dump of any released version or of the printer is recognised', function 
 test('what a hand may add in the same form is recognised', function (string $lines) {
     expect(SchemaShape::matches(shaped($lines)))->toBeTrue();
 })->with([
+    'a computed column' => ['$table->computed(\'a\', \'([b]+(1))\')->persisted();'],
     'another column' => ['$table->string(\'name\', 100)->nullable()->default("a\n");'],
     'numbers' => ['$table->float(\'a\')->default(-1.5E+10); $table->float(\'b\')->default(-INF); $table->float(\'c\')->default(NAN);'],
     'the smallest integer' => ['$table->bigInteger(\'a\')->default(-9223372036854775807 - 1);'],

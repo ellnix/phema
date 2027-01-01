@@ -26,7 +26,7 @@ final class SchemaShape
 
     /** Those a "$table->" line can begin with. */
     private const array TABLE_METHODS = [
-        'bigIncrements', 'bigInteger', 'binary', 'boolean', 'char', 'charset', 'collation', 'comment', 'date',
+        'bigIncrements', 'bigInteger', 'binary', 'boolean', 'char', 'charset', 'collation', 'comment', 'computed', 'date',
         'dateTime', 'dateTimeTz', 'decimal', 'double', 'engine', 'enum', 'float', 'foreign', 'fullText',
         'geography', 'geometry', 'increments', 'index', 'integer', 'ipAddress', 'json', 'jsonb', 'longText',
         'macAddress', 'mediumIncrements', 'mediumInteger', 'mediumText', 'primary', 'set', 'smallIncrements',
@@ -43,7 +43,7 @@ final class SchemaShape
     private const array MODIFIERS = [
         'always', 'autoIncrement', 'collation', 'comment', 'default', 'deferrable', 'generatedAs',
         'initiallyImmediate', 'invisible', 'language', 'notValid', 'nullable', 'nullsNotDistinct', 'on',
-        'onDelete', 'onUpdate', 'references', 'storedAs', 'unsigned', 'useCurrent', 'useCurrentOnUpdate',
+        'onDelete', 'onUpdate', 'persisted', 'references', 'storedAs', 'unsigned', 'useCurrent', 'useCurrentOnUpdate',
         'virtualAs',
     ];
 

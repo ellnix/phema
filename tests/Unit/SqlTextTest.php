@@ -65,6 +65,8 @@ it('knows which values stay between their quotes', function (string $value, stri
     'a doubled quote' => ["a''b;c?", 'mysql mariadb pgsql sqlite sqlsrv'],
     'a single quote' => ["a'b", ''],
     'a backslash at the end' => ['a\\', 'pgsql sqlite sqlsrv'],
+    'a backslash before a line break, which SQL Server drops' => ["a\\\nb", 'mysql mariadb pgsql sqlite'],
+    'a backslash before a lone CR' => ["a\\\rb", 'mysql mariadb pgsql sqlite'],
     'a NUL byte' => ["a\0b", 'mysql mariadb'],
 ]);
 
@@ -122,3 +124,42 @@ it('keeps brackets out of an expression on MySQL and MariaDB, and takes them for
 it('leaves a lone word or quoted name of SQLite bare, which parentheses would read as a column', function (string $sql) {
     expect([SqlText::isBareDefault($sql, 'sqlite'), SqlText::isBareDefault("{$sql} /* note */", 'sqlite')])->toBe([true, true]);
 })->with(['abc', '"abc"', '`abc`', '[abc]', "'abc'"]);
+
+it('reads an expression as SQL Server does', function (string $sql, bool $accepted) {
+    expect(SqlText::refusal($sql, 'sqlsrv') === null)->toBe($accepted, $sql);
+})->with([
+    'a call' => ['(lower([a]))', true],
+    'marks in a string' => ["('a;b,)--/*{}\$\\')", true],
+    'a doubled quote' => ["('it''s')", true],
+    'a string with N' => ["(N'日本')", true],
+    'a string without N' => ["('日本')", false],
+    'a lower-case n' => ["(n'日本')", false],
+    'a space after N' => ["(N '日本')", false],
+    'a word that ends in N' => ["(aN'日本')", false],
+    'brackets with brackets' => ['([a)]]b;,]+1)', true],
+    'double quotes' => ['("a)""b;"+1)', true],
+    'a non-ASCII name' => ['([é]+"ü")', true],
+    'a non-ASCII word' => ['(é)', false],
+    'a no-break space' => ["(1\u{A0}+1)", false],
+    'a nested comment' => ['(1 /* /* ) */ ; */)', true],
+    'a comment that only nests here' => ['(1 /* /* */)', false],
+    'a line comment that CR ends' => ["(1 --x\r)", true],
+    'a line comment at the end' => ['(1) --x', false],
+    'a "#", which is no comment' => ["(1 #)\n)", false],
+    'an open name in brackets' => ['([a', false],
+    'an open string' => ["(N'a", false],
+    'a ";"' => ['(1;)', false],
+    'a "," outside parentheses' => ['1), (2', false],
+    'an ODBC escape' => ['({fn now()})', false],
+    'a backslash' => ["(1\\\n)", false],
+    'a backslash before a line break' => ["('a\\\nb')", false],
+    'a backslash before a lone CR' => ["(N'a\\\rb')", false],
+    'a backslash before a break in a name' => ["([a\\\nb])", true],
+    // "$-" is a number, so this is no comment.
+    'money' => ["(\$-- )\n)", false],
+    'a control character' => ["(1\x01+1)", false],
+    'a sign in an exponent' => ['(1e- 1)', true],
+    'an exponent without digits' => ["(1e--x\n)", true],
+    'more than one group' => ['(1) create table x (a int', false],
+    'closing what it did not open' => ['1) create table x (a int', false],
+]);
