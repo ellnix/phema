@@ -161,6 +161,7 @@ it('reports what Laravel cannot write', function (string $ddl, array $keys) {
     'identity not for replication' => ['create table t (a int identity not for replication primary key)', ['option:t.a.identity_replication']],
     // Checks (2.5)
     'a check of another form' => ['create table t (a int check (a > 0), constraint named check (a < 10))', ['check:t.1', 'check:t.named']],
+    'an enum check on a computed column, which computed() cannot carry' => ["create table t (a nvarchar(9), c as (convert(nvarchar(255), a)) persisted check (c in (N'x', N'y')))", ['check:t.1']],
     'an enum of another length' => ["create table t (a nvarchar(10) check (a in (N'x', N'y')))", ['check:t.1']],
     'an enum without N' => ["create table t (a nvarchar(255) check (a in ('x', 'y')))", ['check:t.1']],
     'a negated enum' => ["create table t (a nvarchar(255) check (a not in (N'x')))", ['check:t.1']],
