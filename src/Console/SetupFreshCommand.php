@@ -17,6 +17,7 @@ use Phema\Load\Loader;
 use Phema\Load\LoadFailed;
 use Phema\PhemaSchema;
 use Phema\Read\ExtensionTables;
+use Phema\SessionSettings;
 use ReflectionProperty;
 use RuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -35,7 +36,7 @@ final class SetupFreshCommand extends Command
 
     protected $description = 'Drop all tables, load the PHP schema and run the pending migrations';
 
-    /** Whether db:wipe has been seen to empty the database. */
+    /** Whether the old tables are known to be gone. */
     private bool $dropped = false;
 
     public function handle(
@@ -85,10 +86,13 @@ final class SetupFreshCommand extends Command
             return $this->refuse("{$unsafe} Nothing was dropped.");
         }
 
+        // There the wipe and the load share a transaction, so a failed load costs nothing.
+        $sqlServer = $target->connection->getDriverName() === 'sqlsrv' ? new SqlServerWipe($load->connection($name)) : null;
+
         // Any other file is not run before the wipe: it may not bear running twice.
         $checkable = SchemaShape::matches($file->source());
 
-        if (! $checkable) {
+        if (! $checkable && $sqlServer === null) {
             $this->components->warn(
                 'The schema file was changed by hand beyond what Phema can check before the wipe. '
                 .'If the load fails, the old tables are gone.',
@@ -97,7 +101,24 @@ final class SetupFreshCommand extends Command
         }
 
         $database = $target->database();
+
+        // Said before anything is asked. A missing database is reported further on.
+        if ($sqlServer !== null && $database !== null) {
+            $refusal = $this->sqlServerRefusal($sqlServer, $load, $loader, $databases, $name);
+
+            if ($refusal !== null) {
+                return $this->refuse("{$refusal} Nothing was dropped.");
+            }
+        }
+
         $this->printScope($name, $target, $database);
+
+        if ($sqlServer !== null && $database !== null && ($ledger = $sqlServer->ledgerTables()) !== []) {
+            $this->components->warn(OutputFormatter::escape(
+                'SQL Server keeps ledger tables that are dropped, renamed to "MSSQL_DroppedLedgerTable_...", '
+                .'and nobody can remove them: ['.implode(', ', $ledger).'].'
+            ), OutputInterface::VERBOSITY_QUIET);
+        }
 
         if (! $this->confirmToProceed() || ! $this->ensureDatabase($name)) {
             return self::FAILURE;
@@ -108,6 +129,11 @@ final class SetupFreshCommand extends Command
 
         if ($database === null) {
             $this->printScope($name, $target, $target->database());
+            $refusal = $sqlServer === null ? null : $this->sqlServerRefusal($sqlServer, $load, $loader, $databases, $name);
+
+            if ($refusal !== null) {
+                return $this->refuse("{$refusal} Nothing was dropped.");
+            }
         }
 
         try {
@@ -141,7 +167,9 @@ final class SetupFreshCommand extends Command
 
         // Rendered here rather than by the kernel, so that what was lost comes last.
         try {
-            $status = $this->wipeAndLoad($load, $databases, $extensionTables, $name, $schema);
+            $status = $sqlServer === null
+                ? $this->wipeAndLoad($load, $databases, $extensionTables, $name, $schema)
+                : $this->wipeAndLoadInOneTransaction($sqlServer, $load, $name, $schema);
         } catch (Throwable $error) {
             $handler = $this->laravel->make(ExceptionHandler::class);
             $handler->report($error);
@@ -155,7 +183,18 @@ final class SetupFreshCommand extends Command
         }
 
         if ($status !== self::SUCCESS) {
-            $this->reportWhatIsLeft($databases, $extensionTables, $name);
+            $undone = $sqlServer?->undone();
+
+            if ($undone !== null && $undone[0]) {
+                $this->reportNothingDropped($name, $undone[1]);
+            } else {
+                // Found out only now, where a transaction did not hold.
+                if ($undone !== null) {
+                    $this->dropped = true;
+                }
+
+                $this->reportWhatIsLeft($databases, $extensionTables, $name);
+            }
         }
 
         return $status;
@@ -198,13 +237,67 @@ final class SetupFreshCommand extends Command
         return $this->loadAndMigrate($load, $name, $schema, true, afterWipe: true);
     }
 
+    private function sqlServerRefusal(
+        SqlServerWipe $wipe,
+        SchemaLoad $load,
+        Loader $loader,
+        DatabaseManager $databases,
+        string $name,
+    ): ?string {
+        try {
+            $connection = $load->connection($name);
+            $loader->currentSqlServerSchema($connection);
+        } catch (LoadFailed $error) {
+            return $error->reason;
+        }
+
+        // The file's Schema calls ask the database manager, and a second connection would wait for ever.
+        if ($databases->connection($name) !== $connection) {
+            return "The migrator and the database manager give two connections for [{$name}].";
+        }
+
+        return $wipe->refusal();
+    }
+
+    private function wipeAndLoadInOneTransaction(SqlServerWipe $wipe, SchemaLoad $load, string $name, PhemaSchema $schema): int
+    {
+        $wipe->begin();
+
+        try {
+            $wipe->drop((bool) $this->option('drop-views'));
+
+            return $this->loadAndMigrate($load, $name, $schema, true, afterWipe: true, commit: function () use ($wipe): void {
+                $wipe->commit();
+                $this->dropped = true;
+            });
+        } finally {
+            $wipe->rollBack();
+        }
+    }
+
+    /**
+     * @param  list<string>  $added  What is there that was not before.
+     */
+    private function reportNothingDropped(string $name, array $added): void
+    {
+        $stayed = $added === []
+            ? ''
+            : ' What was made outside the transaction stayed: ['.implode(', ', array_slice($added, 0, 5)).(count($added) > 5 ? ', ...' : '').'].';
+
+        $this->components->error(OutputFormatter::escape(
+            "phema:setup:fresh failed on the [{$name}] connection. Nothing was dropped.{$stayed}"
+        ), OutputInterface::VERBOSITY_QUIET);
+    }
+
     /**
      * A failure from here on has already cost the old tables, which no other message says.
      */
     private function reportWhatIsLeft(DatabaseManager $databases, ExtensionTables $extensionTables, string $name): void
     {
         try {
-            $tables = WipeTarget::of($databases, $name)->leftovers(false, $extensionTables);
+            $target = WipeTarget::of($databases, $name);
+            // The application's PDO attributes could blank the names.
+            $tables = SessionSettings::fetching($target->connection, fn (): array => $target->leftovers(false, $extensionTables));
             $count = count($tables);
             $left = $count === 0
                 ? 'It has no tables now.'

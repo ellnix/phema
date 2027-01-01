@@ -11,6 +11,6 @@ final class ParentSeeder extends Seeder
 {
     public function run(): void
     {
-        DB::table('load_parents')->insert(['id' => 7]);
+        DB::table('load_parents')->insertGetId([]);
     }
 }

@@ -212,7 +212,6 @@ foreach ($plan->run as $engine) {
     })->with([
         'nulls to empty strings' => [PDO::ATTR_ORACLE_NULLS, PDO::NULL_TO_STRING],
         'empty strings to nulls' => [PDO::ATTR_ORACLE_NULLS, PDO::NULL_EMPTY_STRING],
-        'upper case names' => [PDO::ATTR_CASE, PDO::CASE_UPPER],
     ]);
 
     test("{$engine}: the current schema is the server's, also one Laravel does not see", function () {

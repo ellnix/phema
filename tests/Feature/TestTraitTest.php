@@ -59,7 +59,7 @@ function migrationsTable(TestDatabase $database): void
     Artisan::call('migrate:install', ['--database' => $database->connection]);
 }
 
-foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
+foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv')->run as $engine) {
     test("{$engine}: a test run keeps tables that no migrations table vouches for", function () use ($engine) {
         SetupApp::run($engine, function (SetupApp $app): void {
             $database = $app->database();
@@ -168,7 +168,7 @@ foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
 
             expect($output)->toContain('OK (2 tests')
                 ->and($exit)->toBe(0)
-                ->and(SetupApp::table($database, 'load_parents')->pluck('id')->all())->toBe([7]);
+                ->and(SetupApp::table($database, 'load_parents')->count())->toBe(1);
         });
     });
 

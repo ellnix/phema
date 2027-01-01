@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Console;
 
+use Closure;
 use Phema\PhemaSchema;
 
 /**
@@ -25,10 +26,11 @@ trait SetsUpDatabase
         PhemaSchema $schema,
         bool $ignoreTables,
         bool $afterWipe = false,
+        ?Closure $commit = null,
     ): int {
         $connection = $load->connection($name);
 
-        if (! $load->run($connection, $schema, $this->components, $ignoreTables, '--ignore-existing-tables', $afterWipe)) {
+        if (! $load->run($connection, $schema, $this->components, $ignoreTables, '--ignore-existing-tables', $afterWipe, $commit)) {
             return self::FAILURE;
         }
 
