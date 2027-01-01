@@ -8,7 +8,7 @@ use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\SetupApp;
 use Phema\Tests\Support\TestDatabase;
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 /**
  * Puts the settings on the database's connection.

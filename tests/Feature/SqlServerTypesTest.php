@@ -212,6 +212,25 @@ it('reports each type the builder has no call for', function (string $type) {
     'hierarchyid', 'rowversion', 'sysname', 'datetime2(0)', 'datetimeoffset(0)', 'time(0)',
 ]);
 
+// Servers before 2025 have neither type.
+it('reports the types of SQL Server 2025', function (string $type) {
+    $database = TestDatabase::fresh('sqlsrv');
+
+    try {
+        $connection = DB::connection($database->connection);
+
+        if ((int) $connection->getServerVersion() < 17) {
+            expect(fn () => SqlServer::run($connection, "create table t (id int, c {$type})"))->toThrow(QueryException::class);
+
+            return;
+        }
+    } finally {
+        $database->drop();
+    }
+
+    expect(RoundTrip::problems('sqlsrv', "create table t (id int, c {$type})"))->toBe(['column:t.c']);
+})->with(['json', 'vector(3)']);
+
 it('reports what else the type map cannot write', function (string $ddl, array $keys) {
     expect(RoundTrip::problems('sqlsrv', $ddl))->toBe($keys);
 })->with([

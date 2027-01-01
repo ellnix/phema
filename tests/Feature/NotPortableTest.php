@@ -34,7 +34,7 @@ foreach (Engines::only('sqlite', 'pgsql')->run as $engine) {
     });
 }
 
-foreach (Engines::only('mysql')->run as $engine) {
+foreach (Engines::only('mysql', 'sqlsrv')->run as $engine) {
     test("{$engine}: an index on text fails loudly", function () use ($engine) {
         $database = TestDatabase::fresh($engine);
 
@@ -78,6 +78,6 @@ foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
     });
 }
 
-foreach (Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb')->skip as $engine => $reason) {
+foreach (Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb', 'sqlsrv')->skip as $engine => $reason) {
     test("{$engine}: portability limits")->skip($reason);
 }

@@ -11,7 +11,7 @@ use Phema\Tests\Support\SetupApp;
 
 use function Pest\Laravel\artisan;
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 $question = 'Are you sure you want to run this command?';
 $create = 'Would you like to create it?';
 
@@ -72,38 +72,44 @@ foreach ($plan->run as $engine) {
         });
     });
 
-    test("{$engine}: phema:setup creates a missing database after a yes", function () use ($engine, $create) {
-        SetupApp::run($engine, function (SetupApp $app) use ($create): void {
-            $database = $app->database();
-            DB::purge($database->connection);
-            Engines::dropDatabase($database->engine, $database->name);
+    // SQL Server offers no missing database, as migrate does not there.
+    if ($engine !== 'sqlsrv') {
+        test("{$engine}: phema:setup creates a missing database after a yes", function () use ($engine, $create) {
+            SetupApp::run($engine, function (SetupApp $app) use ($create): void {
+                $database = $app->database();
+                DB::purge($database->connection);
+                Engines::dropDatabase($database->engine, $database->name);
 
-            SetupApp::artisan('phema:setup', $database)
-                ->expectsConfirmation($create, 'yes')
-                ->assertExitCode(0);
+                SetupApp::artisan('phema:setup', $database)
+                    ->expectsConfirmation($create, 'yes')
+                    ->assertExitCode(0);
 
-            expect(SetupApp::schema($database)->hasTable('load_parents'))->toBeTrue()
-                ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+                expect(SetupApp::schema($database)->hasTable('load_parents'))->toBeTrue()
+                    ->and(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+            });
         });
-    });
+    }
 
-    test("{$engine}: phema:setup leaves a missing database missing after a no, or with --no-interaction", function () use ($engine, $create) {
-        SetupApp::run($engine, function (SetupApp $app) use ($create): void {
-            $database = $app->database();
-            DB::purge($database->connection);
-            Engines::dropDatabase($database->engine, $database->name);
+    // SQL Server offers no missing database, as migrate does not there.
+    if ($engine !== 'sqlsrv') {
+        test("{$engine}: phema:setup leaves a missing database missing after a no, or with --no-interaction", function () use ($engine, $create) {
+            SetupApp::run($engine, function (SetupApp $app) use ($create): void {
+                $database = $app->database();
+                DB::purge($database->connection);
+                Engines::dropDatabase($database->engine, $database->name);
 
-            SetupApp::artisan('phema:setup', $database)
-                ->expectsConfirmation($create, 'no')
-                ->assertExitCode(1);
+                SetupApp::artisan('phema:setup', $database)
+                    ->expectsConfirmation($create, 'no')
+                    ->assertExitCode(1);
 
-            expect(fn () => SetupApp::schema($database)->getTables())->toThrow(Exception::class);
-            DB::purge($database->connection);
+                expect(fn () => SetupApp::schema($database)->getTables())->toThrow(Exception::class);
+                DB::purge($database->connection);
 
-            expect(Artisan::call('phema:setup', ['--database' => $database->connection, '--no-interaction' => true]))->toBe(1)
-                ->and(fn () => SetupApp::schema($database)->getTables())->toThrow(Exception::class);
+                expect(Artisan::call('phema:setup', ['--database' => $database->connection, '--no-interaction' => true]))->toBe(1)
+                    ->and(fn () => SetupApp::schema($database)->getTables())->toThrow(Exception::class);
+            });
         });
-    });
+    }
 }
 
 foreach (Engines::only('sqlite')->run as $engine) {

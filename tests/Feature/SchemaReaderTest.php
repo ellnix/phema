@@ -107,7 +107,7 @@ function defaultFacts(Connection $connection, string ...$tables): array
     return $facts;
 }
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
     it("reads tables, columns, foreign keys and migrations on {$engine}", function () use ($engine) {
@@ -386,7 +386,7 @@ it('leaves columns of a table whose name Laravel would split unread', function (
     });
 });
 
-foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
+foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv')->run as $engine) {
     it("does not read a table whose name Laravel puts into a query unescaped on {$engine}", function () use ($engine) {
         onFreshDatabase($engine, function (Connection $connection): void {
             $quote = in_array($connection->getDriverName(), ['mysql', 'mariadb'], true) ? '`' : '"';
@@ -449,6 +449,7 @@ foreach (Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run as $engine) {
             $schema = match ($connection->getDriverName()) {
                 'sqlite' => 'main',
                 'pgsql' => 'public',
+                'sqlsrv' => 'dbo',
                 default => $connection->getDatabaseName(),
             };
 

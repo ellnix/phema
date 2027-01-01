@@ -12,6 +12,7 @@ use Phema\Read\TableListing;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\RoundTrip;
+use Phema\Tests\Support\SqlServerEngine;
 use Phema\Tests\Support\TestDatabase;
 
 /*
@@ -21,7 +22,10 @@ use Phema\Tests\Support\TestDatabase;
  * comma, loses what the server cuts off at group_concat_max_len, and in
  * releases that do not compare the table mixes up keys that share a name.
  */
-$plan = Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb');
+// Until the release that supports it, only a test registers SQL Server.
+beforeEach(fn () => SqlServerEngine::register());
+
+$plan = Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb', 'sqlsrv');
 
 if ($plan->run === []) {
     foreach ($plan->skip as $reason) {
@@ -351,9 +355,11 @@ function dumpQueries(string $engine, int $tables): array
     $ddl = '';
 
     foreach (range(1, $tables) as $i) {
-        $ddl .= $engine === 'pgsql'
-            ? "create table t{$i} (id serial primary key, up int references t1, name varchar(20) default 'x');"
-            : "create table t{$i} (id int auto_increment primary key, up int, name varchar(20) default 'x', foreign key (up) references t1 (id));";
+        $ddl .= match ($engine) {
+            'pgsql' => "create table t{$i} (id serial primary key, up int references t1, name varchar(20) default 'x');",
+            'sqlsrv' => "create table t{$i} (id int identity primary key, up int references t1, name nvarchar(20) default 'x');",
+            default => "create table t{$i} (id int auto_increment primary key, up int, name varchar(20) default 'x', foreign key (up) references t1 (id));",
+        };
     }
 
     $sent = [];
@@ -361,7 +367,7 @@ function dumpQueries(string $engine, int $tables): array
 
     withListed($engine, $ddl, function (Connection $connection, TestDatabase $database) use ($engine, &$sent, &$definitions): void {
         $shown = function () use ($connection, $engine): int {
-            $count = $engine === 'pgsql' ? 0 : data_get($connection->selectOne("show session status like 'Com_show_create_table'"), 'Value');
+            $count = in_array($engine, ['pgsql', 'sqlsrv'], true) ? 0 : data_get($connection->selectOne("show session status like 'Com_show_create_table'"), 'Value');
 
             return is_numeric($count) ? (int) $count : throw new RuntimeException('The server tells no count.');
         };
@@ -382,21 +388,30 @@ foreach (array_diff($plan->run, ['sqlite']) as $engine) {
     it("sends as many {$engine} queries for many tables as for one, and none twice", function () use ($engine) {
         [$many, $definitions] = dumpQueries($engine, 12);
         // Each method of the inspector sets and restores the session, which costs the same whatever the size.
-        $catalog = array_filter($many, fn (string $query): bool => preg_match('/^(set |select @@session|select set_config|select current_setting)/', $query) !== 1);
+        $catalog = array_filter($many, fn (string $query): bool => preg_match('/^(set |select @@session|select set_config|select current_setting|select cast\(sessionproperty)/', $query) !== 1);
 
         expect($many)->toHaveCount(count(dumpQueries($engine, 1)[0]))
             ->and(array_values(array_diff_key($catalog, array_unique($catalog))))->toBe([])
-            ->and($definitions)->toBe($engine === 'pgsql' ? 0 : 12);
+            ->and($definitions)->toBe(in_array($engine, ['pgsql', 'sqlsrv'], true) ? 0 : 12);
     });
 
     it("reads a {$engine} database anew for every dump", function () use ($engine) {
-        $key = $engine === 'pgsql' ? 'id serial primary key' : 'id int auto_increment primary key';
+        $key = match ($engine) {
+            'pgsql' => 'id serial primary key',
+            'sqlsrv' => 'id int identity primary key',
+            default => 'id int auto_increment primary key',
+        };
 
-        withListed($engine, "create table parent ({$key}); create table t (a int default 1, b int);", function (Connection $connection, TestDatabase $database): void {
+        // SQL Server's default is a constraint, which is replaced, and its varchar is a problem.
+        [$default, $change, $text] = $engine === 'sqlsrv'
+            ? ['constraint df_a default 1', 'drop constraint df_a; alter table t add constraint df_a default 2 for a', 'nvarchar(10)']
+            : ['default 1', 'alter a set default 2', 'varchar(10)'];
+
+        withListed($engine, "create table parent ({$key}); create table t (a int {$default}, b int);", function (Connection $connection, TestDatabase $database) use ($change, $text): void {
             [$exit, $first] = dumpListed($database);
 
             // Everything a dump reads: tables, columns, defaults, indexes, keys, and what stops it.
-            Ddl::run($connection, 'alter table t alter a set default 2; alter table t add c varchar(10); '
+            Ddl::run($connection, "alter table t {$change}; alter table t add c {$text}; "
                 .'create index t_b on t (b); alter table t add constraint t_parent foreign key (b) references parent (id); '
                 .'create table added (id int)');
             [, $second] = dumpListed($database);
