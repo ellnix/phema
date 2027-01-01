@@ -36,9 +36,24 @@ final class LoadFailed extends RuntimeException
         );
     }
 
-    public static function currentSchema(): self
+    public static function currentSchema(string $engine, string $function): self
     {
-        return new self('Phema cannot load on PostgreSQL because current_schema() is null.');
+        return new self("Phema cannot load on {$engine} because {$function} is null.");
+    }
+
+    public static function unnamedDatabase(string $connection): self
+    {
+        return new self(
+            "Phema does not load into a database that SQL Server picks. Set \"database\" on the [{$connection}] connection."
+        );
+    }
+
+    public static function systemDatabase(string $database, string $connection): self
+    {
+        return new self(
+            "Phema does not load into the system database [{$database}] of SQL Server. "
+            ."Set \"database\" on the [{$connection}] connection to a database of your own."
+        );
     }
 
     /**
