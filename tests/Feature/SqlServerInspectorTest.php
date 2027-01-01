@@ -284,6 +284,18 @@ it('reports what Laravel cannot write', function (string $ddl, array $keys) {
         create trigger trg on t after insert as select 1
         GO
         create trigger ddl on database for create_table as select 1', ['trigger:ddl', 'trigger:t.trg']],
+    'incremental statistics, whose tree the server keeps as an object' => ['create partition function f (int) as range for values (1)
+        GO
+        create partition scheme s as partition f all to ([primary])
+        GO
+        create table t (a int) on s (a)
+        create index ix on t (a) with (statistics_incremental = on) on s (a)', ['partition:t', 'statistics:t.ix']],
+    'a check named like the number of an unnamed one' => ['create table t (a int check (a > 0), constraint [1] check (a < 10))', ['check:t.1', 'check:t.1#2']],
+    'a column and a constraint of one name with one property' => ["create table t (a int constraint a default 1)
+        exec sp_addextendedproperty N'foo', N'x', N'SCHEMA', N'dbo', N'TABLE', N't', N'COLUMN', N'a'
+        exec sp_addextendedproperty N'foo', N'y', N'SCHEMA', N'dbo', N'TABLE', N't', N'CONSTRAINT', N'a'", [
+        'option:t.a.property.foo', 'option:t.a.property.foo#2',
+    ]],
     'statistics' => ['create table t (a int, b int)
         create statistics s on t (a)
         create index i on t (b) with (statistics_norecompute = on)', ['statistics:t.i', 'statistics:t.s']],

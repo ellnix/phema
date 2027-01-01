@@ -704,8 +704,15 @@ final class SqlServerInspector implements Inspector
             left join sys.types y on y.user_type_id = c.user_type_id
             order by k.parent_object_id, k.parent_column_id, k.definition');
         $tables = $this->tables($connection);
+        $named = [];
         $unnamed = [];
         $enums = [];
+
+        foreach ($rows as $row) {
+            if ($row['is_system_named'] === '0') {
+                $named[$row['parent_object_id']][(string) $row['name']] = true;
+            }
+        }
 
         foreach ($rows as $row) {
             $table = $tables[(string) $row['parent_object_id']]['read'] ?? null;
@@ -715,7 +722,12 @@ final class SqlServerInspector implements Inspector
             }
 
             // The server's names for unnamed checks are random.
-            $name = $row['is_system_named'] === '1' ? (string) ($unnamed[$table] = ($unnamed[$table] ?? 0) + 1) : (string) $row['name'];
+            $name = (string) $row['name'];
+
+            if ($row['is_system_named'] === '1') {
+                $name = (string) ($unnamed[$table] = ($unnamed[$table] ?? 0) + 1);
+                $name = $this->unused($name, $named[$row['parent_object_id']] ?? []);
+            }
             $definition = $row['definition'] ?? throw $this->hidden($this->user($connection));
             $column = (string) $row['phema_column'];
             $value = "N'(?:[^']++|'')*+'";
@@ -946,7 +958,7 @@ final class SqlServerInspector implements Inspector
                 left join sys.objects o on o.object_id = p.major_id and o.parent_object_id <> 0
                 left join sys.columns c on c.object_id = p.major_id and c.column_id = p.minor_id
                 where p.class = 1 and p.name <> \'microsoft_database_tools_support\'
-                order by p.major_id, p.minor_id, p.name') as $row) {
+                order by case when o.name is null then 0 else 1 end, p.minor_id, o.name, p.name') as $row) {
             $table = $tables[(string) $row['object_id']]['read'] ?? null;
 
             if ($table === null) {
@@ -956,7 +968,11 @@ final class SqlServerInspector implements Inspector
             $of = $row['phema_column'] ?? $row['phema_constraint'];
             $property = $row['name'] === 'MS_Description' && $row['phema_constraint'] === null ? 'comment' : "property.{$row['name']}";
 
-            $this->add($problems, 'option', $table, $of === null ? $property : "{$of}.{$property}", $property === 'comment'
+            $name = $of === null ? $property : "{$of}.{$property}";
+            // A column's comes first and keeps the name.
+            $name = $this->unused($name, [], fn (string $name): bool => isset($problems["option:{$table}.{$name}"]));
+
+            $this->add($problems, 'option', $table, $name, $property === 'comment'
                 ? 'has a comment, which the schema builder cannot write on SQL Server'
                 : "has the extended property {$row['name']}");
         }
@@ -970,12 +986,13 @@ final class SqlServerInspector implements Inspector
     private function objectProblems(Connection $connection, array &$problems): void
     {
         $tables = $this->tables($connection);
-        // Tables and their constraints are read elsewhere, and internal tables are the server's.
+        // Tables and their constraints are read elsewhere, and internal tables and statistics
+        // trees are the server's.
         $objects = $this->select($connection, "select o.type, o.name, o.parent_object_id, p.type as phema_parent
             from sys.objects o
             left join sys.objects p on p.object_id = o.parent_object_id
             where o.schema_id = schema_id() and o.is_ms_shipped = 0
-                and o.type not in ('U', 'PK', 'UQ', 'F', 'C', 'IT', 'S', 'TT') and not (o.type = 'D' and o.parent_object_id <> 0)
+                and o.type not in ('U', 'PK', 'UQ', 'F', 'C', 'IT', 'S', 'TT', 'ST') and not (o.type = 'D' and o.parent_object_id <> 0)
                 and not ".sprintf(self::TOOL, 'o.object_id').'
             order by o.name');
 
@@ -1056,6 +1073,24 @@ final class SqlServerInspector implements Inspector
             'ledger_view_column_type' => 'ledger',
             default => preg_replace('/^(is|has|uses)_/', '', $column) ?? $column,
         };
+    }
+
+    /**
+     * The name, or with "#2", "#3" and so on the first that stands for nothing
+     * else yet: "ignore" must not hide two things under one key.
+     *
+     * @param  array<array-key, true>  $taken
+     * @param  ?\Closure(string): bool  $isTaken
+     */
+    private function unused(string $name, array $taken, ?\Closure $isTaken = null): string
+    {
+        $candidate = $name;
+
+        for ($number = 2; isset($taken[$candidate]) || ($isTaken !== null && $isTaken($candidate)); $number++) {
+            $candidate = "{$name}#{$number}";
+        }
+
+        return $candidate;
     }
 
     /**
