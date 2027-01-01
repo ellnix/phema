@@ -148,6 +148,10 @@ it('reports what Laravel cannot write', function (string $ddl, array $keys) {
     'a column computed by a function' => ['create function dbo.one() returns int as begin return 1 end
         GO
         create table t (b int, a as dbo.one())', ['column:t.a', 'function:one']],
+    'a default and computed columns of a partition function' => ['create partition function pf (int) as range for values (1)
+        create partition function [p]]f] (int) as range for values (1)
+        GO
+        create table t (a int, b as ($partition.pf(a)), c as ($PARTITION.[p]]f](a)) persisted, d int default ($partition.pf(3)))', ['column:t.b', 'column:t.c', 'column:t.d']],
     // Identity (2.4)
     'identity from another start' => ['create table t (a int identity(5, 1) primary key)', ['option:t.a.identity']],
     'identity by another step' => ['create table t (a int identity(1, 2) primary key)', ['option:t.a.identity']],
@@ -338,7 +342,7 @@ it('reads a literal default as its value, and any other as the server\'s SQL', f
 
 it('tells a method of a column from a function', function () {
     SqlServerCatalog::with("create table t ([g]]] geometry, h hierarchyid, [it's] int, a as [g]]].STArea(), b as h.GetLevel(), c as [g]]].STX,
-        d as ([it's] + 1), e as ('[x].[y]' + N'next value for'))", function (Connection $connection): void {
+        d as ([it's] + 1), e as ('[x].[y]' + N'next value for \$partition.pf'), [\$partition.f] int, i as ([\$partition.f] + 1))", function (Connection $connection): void {
         expect(SqlServerCatalog::problemKeys($connection))->toBe([]);
     });
 });

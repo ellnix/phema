@@ -636,7 +636,7 @@ final class SqlServerInspector implements Inspector
 
     /**
      * A function of the user's or a sequence shows as two joined names, and so
-     * does a method of a column.
+     * does a method of a column. A partition function has one, after $partition.
      *
      * @param  list<string>  $methodColumns  Whose names may stand first of the two.
      */
@@ -653,7 +653,9 @@ final class SqlServerInspector implements Inspector
             }
         }
 
-        return stripos(preg_replace($quoted, ' ', $sql) ?? $sql, 'NEXT VALUE FOR') !== false;
+        $code = preg_replace($quoted, ' ', $sql) ?? $sql;
+
+        return stripos($code, '$partition.') !== false || stripos($code, 'NEXT VALUE FOR') !== false;
     }
 
     /**
