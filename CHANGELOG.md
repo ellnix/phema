@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `phema:load` and `phema:setup` now check and write the columns that a hand-edited schema file changes with `->change()`, and values it gives as objects such as `str()`, like those of new columns. Before, a raw default or generated expression in a changed column could do more to the table than its place allows, and a default or comment could be stored as other text than the file's. `phema:dump` writes neither.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added
