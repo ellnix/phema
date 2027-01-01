@@ -86,8 +86,13 @@ services:
       MSSQL_PID: Developer
       # SQL Server refuses to start with a password as simple as the others'.
       MSSQL_SA_PASSWORD: Phema-password-1
+      # Without this the server allows itself 80% of mem_limit, too much beside a full tmpfs.
+      MSSQL_MEMORY_LIMIT_MB: 1280
     ports:
       - "127.0.0.1:${PHEMA_SQLSERVER_PORT:-11433}:1433"
+    # The image runs as the user "mssql", 10001, who has to own the mount.
+    tmpfs:
+      - /var/opt/mssql/data:uid=10001,gid=10001,size=700m
     mem_limit: 2g
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P Phema-password-1 -Q 'select 1'"]
