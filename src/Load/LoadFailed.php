@@ -41,6 +41,13 @@ final class LoadFailed extends RuntimeException
         return new self("Phema cannot load on {$engine} because {$function} is null.");
     }
 
+    public static function unnamedDatabase(string $connection): self
+    {
+        return new self(
+            "Phema does not load into a database that SQL Server picks. Set \"database\" on the [{$connection}] connection."
+        );
+    }
+
     public static function systemDatabase(string $database, string $connection): self
     {
         return new self(

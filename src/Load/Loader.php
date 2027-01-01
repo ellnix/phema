@@ -42,8 +42,9 @@ final readonly class Loader
 
     /**
      * The schema new tables go into on SQL Server, which is what schema_name()
-     * says: Laravel hides some schemas from its own answer. A system database
-     * is refused, since an empty "database" setting leads to "master".
+     * says: Laravel hides some schemas from its own answer. A connection without
+     * a "database" setting is refused, since the server then picks the login's
+     * default, and so is a system database.
      *
      * @return ?string Null for another driver.
      *
@@ -55,11 +56,16 @@ final readonly class Loader
             return null;
         }
 
-        $row = (array) $connection->selectOne(
+        if ((string) $connection->getDatabaseName() === '') {
+            throw LoadFailed::unnamedDatabase((string) $connection->getName());
+        }
+
+        // The application's PDO attributes could change both the names and the nulls.
+        $row = SessionSettings::fetching($connection, fn (): array => (array) $connection->selectOne(
             'select iif(db_id() <= 4, db_name(), null) as system_database, schema_name() as current_schema_name',
             [],
             false,
-        );
+        ));
 
         if (is_string($row['system_database'] ?? null)) {
             throw LoadFailed::systemDatabase($row['system_database'], (string) $connection->getName());

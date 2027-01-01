@@ -166,7 +166,7 @@ final readonly class WipeTarget
         }
 
         // An ODBC data source, for one, can lead to another database than the one named.
-        if ($this->connection->getDriverName() === 'sqlsrv' && $configured !== '' && ! $this->isCurrentSqlServerDatabase($configured)) {
+        if ($this->connection->getDriverName() === 'sqlsrv' && ! $this->isCurrentSqlServerDatabase($configured)) {
             return "The [{$this->name}] connection is configured for [{$configured}] but connected to [{$database}].";
         }
 

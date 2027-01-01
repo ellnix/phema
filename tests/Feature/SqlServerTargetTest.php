@@ -114,7 +114,7 @@ foreach ($plan->run as $engine) {
                 // So that it can open "model", and no more than that.
                 SqlServer::run(SqlServer::master(), "grant connect any database to [{$login}]");
                 config(['database.connections.system' => array_replace(Engines::connectionConfig('sqlsrv', $system), $settings)]);
-                $named = $system === '' ? 'master' : $system;
+                $named = $system;
                 $count = fn (): mixed => SqlServer::master()->scalar("select count(*) from [{$named}].sys.objects where type = 'U'");
                 $before = $count();
 
@@ -132,7 +132,88 @@ foreach ($plan->run as $engine) {
                 DB::purge('system');
             });
         });
-    })->with(['nothing set' => [''], 'master', 'tempdb', 'model', 'msdb']);
+    })->with(['master', 'tempdb', 'model', 'msdb']);
+
+    test("{$engine}: a connection that names no database is refused, wherever the login would lead", function (array $change) {
+        /** @var array<string, mixed> $change */
+        SetupApp::run('sqlsrv', function (SetupApp $app) use ($change): void {
+            $database = $app->database();
+            SetupApp::precious($database);
+            Artisan::call('migrate:install', ['--database' => $database->connection]);
+
+            SqlServer::withLogin(function (string $login, array $settings) use ($database, $change): void {
+                SqlServer::run(SqlServer::master(), "alter login [{$login}] with default_database = [{$database->name}]");
+                $admin = DB::connection($database->connection);
+                SqlServer::run($admin, "create user [{$login}] for login [{$login}]");
+                SqlServer::run($admin, "alter role db_owner add member [{$login}]");
+                $config = array_replace(Engines::connectionConfig('sqlsrv', ''), $settings, $change);
+
+                config(['database.connections.unnamed' => $config]);
+
+                foreach (['phema:load' => ['--force' => true], 'phema:setup' => ['--ignore-existing-tables' => true], 'phema:setup:fresh' => []] as $command => $options) {
+                    $exit = Artisan::call($command, ['--database' => 'unnamed'] + $options);
+                    $output = Artisan::output();
+
+                    expect([$command, $exit])->toBe([$command, 1])
+                        ->and($output)->toContain('Set "database" on the [unnamed] connection');
+                }
+
+                expect(fn () => app(PrepareTestDatabase::class)->from(['--database' => 'unnamed']))
+                    ->toThrow(RuntimeException::class, 'Set "database" on the [unnamed] connection')
+                    // The login does lead there.
+                    ->and(DB::connection('unnamed')->scalar('select db_name()'))->toBe($database->name)
+                    ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep')
+                    ->and(SetupApp::schema($database)->hasTable('load_parents'))->toBeFalse();
+                DB::purge('unnamed');
+            });
+        });
+    })->with([
+        'empty' => [['database' => '']],
+        'null' => [['database' => null]],
+        'a url without one' => [['url' => 'sqlsrv://127.0.0.1', 'database' => '']],
+    ]);
+
+    test("{$engine}: the test trait prepares under the application's PDO attributes", function (int $attribute, int $value) {
+        SetupApp::run('sqlsrv', function (SetupApp $app) use ($attribute, $value): void {
+            $database = $app->database();
+            config(["database.connections.{$database->connection}.options" => [$attribute => $value]]);
+            DB::purge($database->connection);
+            // No migration to record or to run: with upper case names Laravel's own migrator
+            // cannot read the recorded ones, on any engine.
+            unlink(database_path('migrations/'.SetupApp::PENDING.'.php'));
+            config(['phema.schema_file' => $app->file('plain.php', <<<'PHP'
+                <?php
+
+                return new class extends Phema\PhemaSchema
+                {
+                    public function definition(): void
+                    {
+                        Illuminate\Support\Facades\Schema::create('loaded', fn ($table) => $table->id());
+                    }
+
+                    public function migrations(): array
+                    {
+                        return [];
+                    }
+                };
+                PHP)]);
+
+            // Twice: the second time there is a migrations table and something to wipe.
+            foreach ([1, 2] as $run) {
+                app(PrepareTestDatabase::class)->from(['--database' => $database->connection]);
+            }
+
+            expect(DB::connection($database->connection)->getPdo()->getAttribute($attribute))->toBe($value);
+
+            config(["database.connections.{$database->connection}.options" => []]);
+            DB::purge($database->connection);
+            expect(SetupApp::schema($database)->hasTable('loaded'))->toBeTrue();
+        });
+    })->with([
+        'nulls to empty strings' => [PDO::ATTR_ORACLE_NULLS, PDO::NULL_TO_STRING],
+        'empty strings to nulls' => [PDO::ATTR_ORACLE_NULLS, PDO::NULL_EMPTY_STRING],
+        'upper case names' => [PDO::ATTR_CASE, PDO::CASE_UPPER],
+    ]);
 
     test("{$engine}: the current schema is the server's, also one Laravel does not see", function () {
         SetupApp::run('sqlsrv', function (SetupApp $app): void {
