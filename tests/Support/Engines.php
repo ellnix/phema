@@ -143,6 +143,9 @@ final class Engines
                 'prefix_indexes' => true,
                 // The container signs its own certificate.
                 'trust_server_certificate' => true,
+                // Where unixODBC pools connections, it hands a closed one out again for the same
+                // settings, also one whose session a database drop has ended. No two are alike.
+                'appname' => 'phema-'.bin2hex(random_bytes(6)),
             ];
         }
 
@@ -227,7 +230,9 @@ final class Engines
 
     /**
      * SQL Server drops no database that a session is in, so the sessions are
-     * thrown out first.
+     * ended first. Left to SINGLE_USER, which would end them too, that takes
+     * three seconds instead of milliseconds; it is still needed for one that
+     * has arrived since.
      */
     private static function dropSqlServerDatabase(PDO $pdo, string $name): void
     {
@@ -238,8 +243,30 @@ final class Engines
             return;
         }
 
+        self::endSqlServerSessions($pdo, $name);
         $pdo->exec("ALTER DATABASE [{$name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE");
         $pdo->exec("DROP DATABASE [{$name}]");
+    }
+
+    private static function endSqlServerSessions(PDO $pdo, string $name): void
+    {
+        $statement = $pdo->prepare('select session_id from sys.dm_exec_sessions where database_id = db_id(?) and session_id <> @@spid and is_user_process = 1');
+        $statement->execute([$name]);
+
+        foreach ($statement->fetchAll(PDO::FETCH_COLUMN) as $session) {
+            if (! is_numeric($session)) {
+                continue;
+            }
+
+            try {
+                $pdo->exec('KILL '.(int) $session);
+            } catch (PDOException $exception) {
+                // "Not an active process ID": it ended by itself after the query.
+                if (($exception->errorInfo[1] ?? null) !== 6106) {
+                    throw $exception;
+                }
+            }
+        }
     }
 
     /**

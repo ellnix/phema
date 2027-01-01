@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phema\Load;
 
+use PDOException;
 use RuntimeException;
 use Throwable;
 
@@ -83,7 +84,21 @@ final class LoadFailed extends RuntimeException
             $reason .= ' Increase PostgreSQL\'s max_locks_per_transaction and try again.';
         }
 
+        // SQL Server's error 1785. Whether such a file is to be refused is decided here alone.
+        if ($driver === 'sqlsrv' && $previous instanceof PDOException && ($previous->errorInfo[1] ?? null) === 1785) {
+            $reason .= ' SQL Server does not allow a foreign key that closes a cycle or a second path of cascading actions, '
+                .'also of a table to itself; the other engines do. Change the onDelete() or onUpdate() of the key it names.';
+        }
+
         return new self($reason, $advice, $previous);
+    }
+
+    public static function transactionEnded(): self
+    {
+        return new self(
+            'SQL Server ended the transaction before the load was done, as XACT_ABORT or a DDL trigger can, '
+            .'and the schema file went on. What it made after that may have stayed.'
+        );
     }
 
     /**

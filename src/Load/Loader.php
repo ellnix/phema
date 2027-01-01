@@ -86,14 +86,18 @@ final readonly class Loader
             $this->check($connection);
 
             $load = function () use ($connection, $schema): void {
+                $transaction = $this->sqlServerTransaction($connection);
                 $schema->definition();
                 LoadBlueprint::finishKeys();
+                // Before the names are written too: they would reach what was there before.
+                $this->checkTransaction($connection, $transaction);
                 $this->recordMigrations($connection, $schema);
+                $this->checkTransaction($connection, $transaction);
             };
 
             SessionSettings::loading($connection, function () use ($connection, $load): void {
                 if (in_array($connection->getDriverName(), ['pgsql', 'sqlite', 'sqlsrv'], true)) {
-                    $connection->transaction($load);
+                    $this->inTransaction($connection, $load);
                 } else {
                     $this->withExplicitTimestamps($connection, $load);
                 }
@@ -153,6 +157,60 @@ final readonly class Loader
             } else {
                 $container->bind(Blueprint::class, $previousBinding['concrete'], $previousBinding['shared']);
             }
+        }
+    }
+
+    /**
+     * Where the server has ended the transaction itself, SQL Server's does not
+     * let a savepoint be rolled back to, and that error would hide the load's.
+     */
+    private function inTransaction(Connection $connection, Closure $load): void
+    {
+        $failed = new class
+        {
+            public ?Throwable $load = null;
+        };
+
+        try {
+            $connection->transaction(function () use ($load, $failed): void {
+                try {
+                    $load();
+                } catch (Throwable $exception) {
+                    $failed->load = $exception;
+
+                    throw $exception;
+                }
+            });
+        } catch (Throwable $exception) {
+            throw $failed->load ?? $exception;
+        }
+    }
+
+    /**
+     * @return ?string Null for an engine that does not end a transaction on its own and go on.
+     */
+    private function sqlServerTransaction(Connection $connection): ?string
+    {
+        if ($connection->getDriverName() !== 'sqlsrv') {
+            return null;
+        }
+
+        $id = $connection->scalar('select cast(current_transaction_id() as varchar(20))', [], false);
+
+        return is_string($id) ? $id : '';
+    }
+
+    /**
+     * SQL Server can end a transaction by itself, as XACT_ABORT or a DDL trigger
+     * does. A schema file that catches the error goes on outside it, and what it
+     * makes then is committed whatever happens next.
+     *
+     * @throws LoadFailed
+     */
+    private function checkTransaction(Connection $connection, ?string $transaction): void
+    {
+        if ($this->sqlServerTransaction($connection) !== $transaction) {
+            throw LoadFailed::transactionEnded();
         }
     }
 
