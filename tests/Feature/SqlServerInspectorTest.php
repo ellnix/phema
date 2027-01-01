@@ -11,7 +11,10 @@ use Phema\Read\SqlServerInspector;
 use Phema\Read\TableListing;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\FakeTypeMap;
 use Phema\Tests\Support\SqlServerCatalog;
+use Phema\Translate\Ignore;
+use Phema\Translate\Translator;
 
 $plan = Engines::only('sqlsrv');
 
@@ -482,6 +485,30 @@ it('does not read a migrations table that only another schema has', function () 
 
         expect($database->migrations)->toBe([])
             ->and(array_map(fn (Problem $problem): string => $problem->key(), $database->problems))->toBe(['table:other.migrations']);
+    });
+});
+
+it('names the views of other schemas, which "ignore" can list, and no other object of theirs', function () {
+    SqlServerCatalog::with('create schema other
+        GO
+        create view other.v as select 1 as a
+        GO
+        create view other.tools as select 1 as a
+        GO
+        create procedure other.p as select 1
+        GO
+        create function other.f() returns int as begin return 1 end
+        GO
+        exec sp_addextendedproperty N\'microsoft_database_tools_support\', 1, N\'SCHEMA\', N\'other\', N\'VIEW\', N\'tools\'', function (Connection $connection): void {
+        // The schema holds no table.
+        $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'migrations');
+        $translate = fn (Ignore $ignore): array => array_map(
+            fn (Problem $problem): array => [$problem->key(), $problem->reason],
+            (new Translator)->translate($database, new FakeTypeMap($connection), $ignore, 'sqlsrv')->problems,
+        );
+
+        expect($translate(new Ignore([])))->toBe([['view:other.v', 'is in another schema']])
+            ->and($translate(new Ignore(['view:other.v'])))->toBe([]);
     });
 });
 

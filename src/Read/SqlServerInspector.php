@@ -996,6 +996,13 @@ final class SqlServerInspector implements Inspector
             $this->add($problems, $kind, $table, (string) $row['name'], $reason);
         }
 
+        // A wipe drops the views of every schema where it is asked to drop views, and the file holds none.
+        foreach ($this->select($connection, 'select schema_name(v.schema_id) as phema_schema, v.name from sys.views v
+                where v.schema_id <> schema_id() and v.is_ms_shipped = 0 and not '.sprintf(self::TOOL, 'v.object_id').'
+                order by 1, 2') as $row) {
+            $this->add($problems, 'view', null, "{$row['phema_schema']}.{$row['name']}", 'is in another schema');
+        }
+
         $kinds = [
             'type' => 'types are not supported',
             'xmlschema' => 'XML schema collections are not supported',
