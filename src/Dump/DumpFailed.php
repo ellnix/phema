@@ -17,6 +17,7 @@ final class DumpFailed extends RuntimeException
     public function __construct(
         public readonly Translation $translation,
         string $path,
+        string $driver,
     ) {
         $keys = array_map(fn (Problem $problem): string => self::visible($problem->key()), $translation->problems);
         $width = max([0, ...array_map(mb_strwidth(...), $keys)]);
@@ -33,7 +34,8 @@ final class DumpFailed extends RuntimeException
             ...$lines,
             '',
             'To leave them out, add these keys to "ignore" in config/phema.php.',
-            "If your application depends on them, use Laravel's schema:dump instead.",
+            // Laravel's has none for SQL Server, where it only throws.
+            ...($driver === 'sqlsrv' ? [] : ["If your application depends on them, use Laravel's schema:dump instead."]),
         ]));
     }
 

@@ -51,6 +51,14 @@ foreach ($plan->run as $engine) {
     ]);
 
     test("{$engine}: lower case is the server's for every letter", function (string $collation) {
+        // UTF-8 collations came with 2019; before it the same one without is the nearest. Asked of
+        // "master", as a session in the database would keep its collation from being changed.
+        $major = SqlServer::master()->scalar("select cast(serverproperty('ProductMajorVersion') as int)");
+
+        if (is_numeric($major) && $major < 15) {
+            $collation = str_replace('_UTF8', '', $collation);
+        }
+
         $database = SqlServer::collated($collation);
 
         try {
