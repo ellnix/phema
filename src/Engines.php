@@ -10,9 +10,11 @@ use Phema\Read\Inspector;
 use Phema\Read\MySqlInspector;
 use Phema\Read\PostgresInspector;
 use Phema\Read\SqliteInspector;
+use Phema\Read\SqlServerInspector;
 use Phema\Translate\MySqlTypes;
 use Phema\Translate\PostgresTypes;
 use Phema\Translate\SqliteTypes;
+use Phema\Translate\SqlServerTypes;
 use Phema\Translate\TypeMap;
 
 /**
@@ -26,6 +28,7 @@ final readonly class Engines
         'sqlite' => [SqliteInspector::class, SqliteTypes::class],
         'mysql' => [MySqlInspector::class, MySqlTypes::class],
         'mariadb' => [MySqlInspector::class, MySqlTypes::class],
+        'sqlsrv' => [SqlServerInspector::class, SqlServerTypes::class],
     ];
 
     /**
@@ -42,7 +45,11 @@ final readonly class Engines
     {
         [$class] = $this->classes($connection);
 
-        return $class === MySqlInspector::class ? new MySqlInspector($names) : new $class;
+        return match ($class) {
+            MySqlInspector::class => new MySqlInspector($names),
+            SqlServerInspector::class => new SqlServerInspector($names),
+            default => new $class,
+        };
     }
 
     /**

@@ -13,16 +13,12 @@ use Phema\PhemaSchema;
 use Phema\Read\MySqlInspector;
 use Phema\Read\SchemaReader;
 use Phema\Tests\Support\Engines;
-use Phema\Tests\Support\SqlServerEngine;
 use Phema\Tests\Support\TestDatabase;
 
 /*
  * The file's text must reach the server as it is. PDO's prepare() looks for
  * parameters in it, and before PHP 8.4 loses track of strings at a backslash.
  */
-// Until the release that supports it, only a test registers SQL Server.
-beforeEach(fn () => SqlServerEngine::register());
-
 $plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->skip as $engine => $reason) {

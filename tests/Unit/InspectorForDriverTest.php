@@ -5,11 +5,15 @@ declare(strict_types=1);
 use Illuminate\Database\Connection;
 use Phema\Engines;
 use Phema\Read\MySqlInspector;
+use Phema\Read\PostgresInspector;
 use Phema\Read\SqliteInspector;
+use Phema\Read\SqlServerInspector;
 use Phema\Tests\Support\FakeInspector;
 use Phema\Tests\Support\FakeTypeMap;
 use Phema\Translate\MySqlTypes;
+use Phema\Translate\PostgresTypes;
 use Phema\Translate\SqliteTypes;
+use Phema\Translate\SqlServerTypes;
 
 function connectionFor(string $driver): Connection
 {
@@ -37,9 +41,11 @@ it('ships the classes of each engine it supports', function (string $driver) {
     [$inspector, $types] = match ($driver) {
         'sqlite' => [SqliteInspector::class, SqliteTypes::class],
         'mysql', 'mariadb' => [MySqlInspector::class, MySqlTypes::class],
+        'pgsql' => [PostgresInspector::class, PostgresTypes::class],
+        'sqlsrv' => [SqlServerInspector::class, SqlServerTypes::class],
         default => throw new LogicException("No classes expected for {$driver}."),
     };
 
     expect($engines->inspector(connectionFor($driver)))->toBeInstanceOf($inspector)
         ->and($engines->typeMap(connectionFor($driver)))->toBeInstanceOf($types);
-})->with(['sqlite']);
+})->with(['sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv']);
