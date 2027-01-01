@@ -331,6 +331,21 @@ it('reads a literal default as its value, and any other as the server\'s SQL', f
     });
 });
 
+it('tells a method of a column from a function', function () {
+    SqlServerCatalog::with("create table t ([g]]] geometry, h hierarchyid, [it's] int, a as [g]]].STArea(), b as h.GetLevel(), c as [g]]].STX,
+        d as ([it's] + 1), e as ('[x].[y]' + N'next value for'))", function (Connection $connection): void {
+        expect(SqlServerCatalog::problemKeys($connection))->toBe([]);
+    });
+});
+
+it('takes no function for a method where a column is called like its schema', function () {
+    SqlServerCatalog::with('create function dbo.one() returns int as begin return 1 end
+        GO
+        create table t (dbo geometry, a as dbo.one())', function (Connection $connection): void {
+        expect(SqlServerCatalog::problemKeys($connection))->toBe(['column:t.a', 'function:one']);
+    });
+});
+
 it('reads a collation only where it differs from the database\'s', function () {
     SqlServerCatalog::with('create table t (a nvarchar(5), b nvarchar(5) collate Latin1_General_BIN2)', function (Connection $connection): void {
         expect(array_column((new SqlServerInspector)->columnFacts($connection)['t'], 'collation'))->toBe([null, 'Latin1_General_BIN2']);

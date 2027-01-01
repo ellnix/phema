@@ -37,6 +37,9 @@ final class SqlServerInspector implements Inspector
 
     private const array NUMBER_TYPES = ['bigint', 'int', 'smallint', 'tinyint', 'bit', 'decimal', 'numeric', 'float', 'real'];
 
+    /** Types with methods, which an expression calls as "[column].[method]()". */
+    private const array METHOD_TYPES = ['geometry', 'geography', 'hierarchyid'];
+
     /*
      * Every column of sys.tables, sys.columns and sys.indexes from 2017 to 2025:
      * the value it has on what Laravel creates and why any other is a problem,
@@ -506,10 +509,22 @@ final class SqlServerInspector implements Inspector
     {
         $enums = $this->enums($connection, $problems);
         $declared = $this->declaredNotNull($connection);
+        $schemas = array_map(fn (array $row): string => mb_strtolower((string) $row['name']), $this->select($connection, 'select name from sys.schemas'));
         $facts = [];
 
         foreach ($this->columns($connection) as $table => $columns) {
             $table = (string) $table;
+
+            $methodColumns = [];
+
+            foreach ($columns as $column) {
+                $called = (string) $column['name'];
+
+                // "[dbo].[f]" stays a function where a column is called "dbo".
+                if (in_array($column['phema_type'], self::METHOD_TYPES, true) && ! in_array(mb_strtolower($called), $schemas, true)) {
+                    $methodColumns[] = $called;
+                }
+            }
 
             foreach ($columns as $column) {
                 $name = (string) $column['name'];
@@ -560,7 +575,7 @@ final class SqlServerInspector implements Inspector
                 if ($computed) {
                     $generated = $column['phema_computed'] ?? throw $this->hidden($this->user($connection));
 
-                    if ($this->usesAnObject($generated)) {
+                    if ($this->usesAnObject($generated, $methodColumns)) {
                         $problem('is computed by a function, which loading does not create');
                     }
 
@@ -620,13 +635,25 @@ final class SqlServerInspector implements Inspector
     }
 
     /**
-     * A function of the user's or a sequence shows as two joined names.
+     * A function of the user's or a sequence shows as two joined names, and so
+     * does a method of a column.
+     *
+     * @param  list<string>  $methodColumns  Whose names may stand first of the two.
      */
-    private function usesAnObject(string $sql): bool
+    private function usesAnObject(string $sql, array $methodColumns = []): bool
     {
-        $code = preg_replace(["/'(?:[^']++|'')*+'/", '/\[(?:[^\]]++|\]\])*+\]/'], ["''", '[]'], $sql) ?? $sql;
+        // Strings and names in one pass, so that a quote or a bracket inside one starts nothing.
+        $quoted = "/'(?:[^']++|'')*+'|\\[((?:[^\\]]++|\\]\\])*+)\\](\\.\\[(?:[^\\]]++|\\]\\])*+\\])?/";
+        preg_match_all($quoted, $sql, $matches, PREG_SET_ORDER);
 
-        return str_contains($code, '[].[]') || stripos($code, 'NEXT VALUE FOR') !== false;
+        foreach ($matches as $match) {
+            // A second name follows only after a first, and a string has neither.
+            if (($match[2] ?? '') !== '' && ! in_array(str_replace(']]', ']', $match[1] ?? ''), $methodColumns, true)) {
+                return true;
+            }
+        }
+
+        return stripos(preg_replace($quoted, ' ', $sql) ?? $sql, 'NEXT VALUE FOR') !== false;
     }
 
     /**
