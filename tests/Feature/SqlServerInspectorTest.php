@@ -114,6 +114,11 @@ it('finds nothing wrong with what the builder creates, and reads it all', functi
 it('reports what Laravel cannot write', function (string $ddl, array $keys) {
     SqlServerCatalog::with($ddl, function (Connection $connection) use ($keys): void {
         expect(SqlServerCatalog::problemKeys($connection))->toBe($keys);
+
+        // The reader gets through all of it, and passes every problem on.
+        $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'migrations');
+
+        expect(array_map(fn (Problem $problem): string => $problem->key(), $database->problems))->toContain(...$keys);
     });
 })->with([
     // Types (1.2)
