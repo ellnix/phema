@@ -121,15 +121,22 @@ final readonly class WipeTarget
     }
 
     /**
-     * The schema the server puts new tables into; only PostgreSQL has one.
+     * The schema the server puts new tables into; only PostgreSQL and SQL
+     * Server have one.
      */
     public function schema(): ?string
     {
-        if ($this->connection->getDriverName() !== 'pgsql') {
+        $query = match ($this->connection->getDriverName()) {
+            'pgsql' => 'select current_schema()',
+            'sqlsrv' => 'select schema_name()',
+            default => null,
+        };
+
+        if ($query === null) {
             return null;
         }
 
-        $schema = $this->connection->scalar('select current_schema()', [], false);
+        $schema = $this->connection->scalar($query, [], false);
 
         return is_string($schema) ? $schema : null;
     }
@@ -158,15 +165,28 @@ final readonly class WipeTarget
             return "The [{$this->name}] connection is configured for [{$configured}] but connected to [{$database}].";
         }
 
+        // An ODBC data source, for one, can lead to another database than the one named.
+        if ($this->connection->getDriverName() === 'sqlsrv' && $configured !== '' && ! $this->isCurrentSqlServerDatabase($configured)) {
+            return "The [{$this->name}] connection is configured for [{$configured}] but connected to [{$database}].";
+        }
+
         // Likewise the PostgreSQL schemas of the configured search_path, whatever the server's is.
         $schema = $this->schema();
 
-        if ($schema !== null && ! in_array($schema, $this->schemas(), true)) {
+        if ($this->connection->getDriverName() === 'pgsql' && $schema !== null && ! in_array($schema, $this->schemas(), true)) {
             return "Tables would be loaded into the schema [{$schema}], which db:wipe does not empty: set \"search_path\" "
                 ."on the [{$this->name}] connection.";
         }
 
         return null;
+    }
+
+    /** By the server's own rules, which need not tell capitals apart. */
+    private function isCurrentSqlServerDatabase(string $name): bool
+    {
+        $quoted = str_replace("'", "''", $name);
+
+        return in_array($this->connection->scalar("select iif(db_id(N'{$quoted}') = db_id(), 1, 0)", [], false), [1, '1'], true);
     }
 
     /**
@@ -242,6 +262,8 @@ final readonly class WipeTarget
                 ...($views ? ['every view there, but no materialized view'] : []),
                 ...($types ? ['every type and domain there'] : []),
             ],
+            // sysdiagrams too, which Laravel does not list but does drop.
+            'sqlsrv' => ['every table in every schema', ...($views ? ['every view there'] : [])],
             default => ['every table', ...($views ? ['every view'] : [])],
         };
     }

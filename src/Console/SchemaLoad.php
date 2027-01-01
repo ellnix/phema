@@ -292,8 +292,11 @@ final readonly class SchemaLoad
             $schema = $connection->scalar('select current_schema()', [], false);
 
             if (! is_string($schema)) {
-                throw LoadFailed::currentSchema();
+                throw LoadFailed::currentSchema('PostgreSQL', 'current_schema()');
             }
+        } elseif ($driver === 'sqlsrv') {
+            // Also refuses, before the guard says anything, what is never loaded into.
+            $schema = $this->loader->currentSqlServerSchema($connection);
         } elseif (in_array($driver, ['mysql', 'mariadb'], true)) {
             $schema = $connection->getDatabaseName();
         }

@@ -18,6 +18,7 @@ use Phema\Console\WipeTarget;
 use Phema\Dump\AutoDump;
 use Phema\Dump\SchemaFile;
 use Phema\LaravelCleanup;
+use Phema\Load\Loader;
 use Phema\Read\ExtensionTables;
 use RuntimeException;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -93,6 +94,8 @@ final readonly class PrepareTestDatabase
         try {
             // What a lagging read server shows must not decide what is dropped.
             $this->app->make(SchemaLoad::class)->connection($name)->useWriteConnectionWhenReading();
+            // Said first: advice to clear a system database would be no use.
+            $this->app->make(Loader::class)->currentSqlServerSchema($this->app->make(SchemaLoad::class)->connection($name));
 
             $exists = false;
             LaravelCleanup::around(
