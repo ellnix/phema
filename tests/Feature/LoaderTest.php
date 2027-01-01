@@ -271,7 +271,7 @@ foreach (Engines::only('pgsql')->run as $engine) {
     });
 }
 
-foreach (Engines::only('mysql', 'pgsql')->run as $engine) {
+foreach (Engines::only('mysql', 'pgsql', 'sqlsrv')->run as $engine) {
     test("{$engine}: a purged connection object still builds every foreign key", function () use ($engine) {
         $database = TestDatabase::fresh($engine);
 

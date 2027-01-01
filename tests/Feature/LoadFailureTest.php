@@ -88,7 +88,7 @@ foreach (Engines::only('mysql', 'mariadb')->run as $engine) {
     });
 }
 
-foreach (Engines::only('sqlite', 'pgsql')->run as $engine) {
+foreach (Engines::only('sqlite', 'pgsql', 'sqlsrv')->run as $engine) {
     test("{$engine}: a purged connection object still rolls back", function () use ($engine) {
         $database = TestDatabase::fresh($engine);
 
