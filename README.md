@@ -271,6 +271,8 @@ To leave them out, add these keys to "ignore" in config/phema.php.
 If your application depends on them, use Laravel's schema:dump instead.
 ```
 
+On SQL Server the last line is left out.
+
 The main cases:
 
 - views, triggers, functions, procedures and events
@@ -289,9 +291,9 @@ The main cases:
 
 Phema reads only the connection's current database or schema and, with a table prefix, only the tables that carry it.
 
-**Use Laravel's [`schema:dump`](https://laravel.com/docs/migrations#squashing-migrations) instead** if your application depends on any of these. It uses the database's own dump tool and keeps far more, such as views, triggers and functions, in the SQL of that one engine. Scheduled events of MySQL and MariaDB are not included. Laravel has no `schema:dump` for SQL Server.
+**Use Laravel's [`schema:dump`](https://laravel.com/docs/migrations#squashing-migrations) instead** if your application depends on any of these, except on SQL Server, where Laravel has none. It uses the database's own dump tool and keeps far more, such as views, triggers and functions, in the SQL of that one engine. Scheduled events of MySQL and MariaDB are not included.
 
-SQL Server cannot keep the comments of `comment()`, so a comment that was added there in another way cannot be written into the file. To leave all comments out, add `option:*.comment` to `ignore`.
+SQL Server can hold comments, but Laravel's `comment()` writes none there, so a comment added in another way cannot be written into the file. To leave all comments out, add `option:*.comment` to `ignore`.
 
 ## Ignoring objects
 
