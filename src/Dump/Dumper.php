@@ -39,7 +39,7 @@ final readonly class Dumper
         );
 
         if ($translation->problems !== []) {
-            throw new DumpFailed($translation, $this->file->displayPath());
+            throw new DumpFailed($translation, $this->file->displayPath(), $connection->getDriverName());
         }
 
         $this->file->write($this->printer->print($translation));

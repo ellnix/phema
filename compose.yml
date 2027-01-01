@@ -90,13 +90,15 @@ services:
       MSSQL_MEMORY_LIMIT_MB: 1280
     ports:
       - "127.0.0.1:${PHEMA_SQLSERVER_PORT:-11433}:1433"
-    # The image runs as the user "mssql", 10001, who has to own the mount. The server compiles
-    # memory-optimised tables into libraries there, which it can only load with "exec".
+    # From 2019 on the image runs as the user "mssql", 10001, who has to own the mount; 2017 runs
+    # as root. The server compiles memory-optimised tables into libraries there, which it can only
+    # load with "exec".
     tmpfs:
       - /var/opt/mssql/data:uid=10001,gid=10001,size=700m,exec
     mem_limit: 2g
     healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P Phema-password-1 -Q 'select 1'"]
+      # The 2017 image has the older tools, in another directory.
+      test: ["CMD-SHELL", "sqlcmd=/opt/mssql-tools18/bin/sqlcmd; [ -x $$sqlcmd ] || sqlcmd=/opt/mssql-tools/bin/sqlcmd; $$sqlcmd -C -b -S localhost -U sa -P Phema-password-1 -Q 'select 1'"]
       interval: 5s
       timeout: 5s
       retries: 30
