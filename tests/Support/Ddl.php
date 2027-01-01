@@ -17,6 +17,26 @@ final class Ddl
     {
         $pdo = $connection->getPdo();
 
+        if ($connection->getDriverName() === 'sqlsrv') {
+            // "GO" on a line of its own ends a batch, as in SQL Server's tools, and
+            // an error after the first statement shows only with its result.
+            foreach (preg_split('/^\s*GO\s*$/mi', $script) ?: [] as $batch) {
+                if (trim($batch) === '') {
+                    continue;
+                }
+
+                // Prepared, as by default, a SET would be gone with its batch.
+                $result = $pdo->prepare($batch, [PDO::SQLSRV_ATTR_DIRECT_QUERY => true]);
+                $result->execute();
+
+                while ($result->nextRowset()) {
+                    // An error throws.
+                }
+            }
+
+            return;
+        }
+
         if (! in_array($connection->getDriverName(), ['mysql', 'mariadb'], true)) {
             $pdo->exec($script);
 
