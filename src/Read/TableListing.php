@@ -90,6 +90,40 @@ final class TableListing
         order by kc.table_name, kc.constraint_name, kc.ordinal_position
         SQL;
 
+    /** Lengths in characters, and the scale where Laravel's processor takes the precision, so that types read as declared. */
+    private const string SQLSERVER_COLUMNS = <<<'SQL'
+        select t.name as phema_table, c.name as name,
+            -- A type the user may not see must not take its column along.
+            coalesce(y.name, concat('type ', c.user_type_id)) as type_name,
+            case when y.name in ('nchar', 'nvarchar') and c.max_length > 0 then c.max_length / 2 else c.max_length end as length,
+            case when y.name in ('datetime2', 'datetimeoffset', 'time') then c.scale else c.precision end as precision,
+            c.scale as places, c.is_nullable as nullable, d.definition as [default], c.is_identity as autoincrement,
+            c.collation_name as collation, m.definition as expression, m.is_persisted as persisted,
+            -- Comments are the inspector's to report: Laravel's comment() writes none here.
+            null as comment
+        from sys.columns c
+        join sys.tables t on t.object_id = c.object_id
+        left join sys.types y on y.user_type_id = c.user_type_id
+        left join sys.default_constraints d on d.object_id = c.default_object_id and d.parent_object_id = c.object_id
+        left join sys.computed_columns m on m.object_id = c.object_id and m.column_id = c.column_id
+        where t.schema_id = schema_id()
+        order by t.name, c.column_id
+        SQL;
+
+    private const string SQLSERVER_FOREIGN_KEYS = <<<'SQL'
+        select t.name as phema_table, k.name as name, c.name as phema_column, schema_name(r.schema_id) as foreign_schema,
+            r.name as foreign_table, f.name as phema_foreign_column,
+            k.update_referential_action_desc as on_update, k.delete_referential_action_desc as on_delete
+        from sys.foreign_keys k
+        join sys.foreign_key_columns p on p.constraint_object_id = k.object_id
+        join sys.tables t on t.object_id = k.parent_object_id
+        join sys.columns c on c.object_id = p.parent_object_id and c.column_id = p.parent_column_id
+        join sys.tables r on r.object_id = k.referenced_object_id
+        join sys.columns f on f.object_id = p.referenced_object_id and f.column_id = p.referenced_column_id
+        where t.schema_id = schema_id()
+        order by t.name, k.name, p.constraint_column_id
+        SQL;
+
     private const string SQLITE_FOREIGN_KEYS = <<<'SQL'
         select id as `name`, `from` as `phema_column`, 'main' as `foreign_schema`, `table` as `foreign_table`,
             `to` as `phema_foreign_column`, on_update, on_delete
@@ -118,6 +152,7 @@ final class TableListing
         $this->columns ??= match ($this->connection->getDriverName()) {
             'pgsql' => $this->byTable(self::POSTGRES_COLUMNS),
             'mysql', 'mariadb' => $this->mySqlColumns(),
+            'sqlsrv' => $this->byTable(self::SQLSERVER_COLUMNS),
             default => null,
         };
 
@@ -139,6 +174,7 @@ final class TableListing
         $this->foreignKeys ??= match ($driver) {
             'pgsql' => $this->keysByTable(self::POSTGRES_FOREIGN_KEYS),
             'mysql', 'mariadb' => $this->keysByTable(self::MYSQL_FOREIGN_KEYS),
+            'sqlsrv' => $this->keysByTable(self::SQLSERVER_FOREIGN_KEYS),
             default => null,
         };
 

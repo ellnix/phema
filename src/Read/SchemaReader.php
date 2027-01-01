@@ -69,7 +69,13 @@ final class SchemaReader
             }
         }
 
-        $problems = $this->otherSchemaProblems($connection, $others, $extensionTables, $migrationsTable);
+        $recordedIn = $migrationsTable;
+
+        if ($migrationsName === null && $connection->getDriverName() === 'sqlsrv') {
+            $recordedIn = $this->resolved($connection, $migrationsTable);
+        }
+
+        $problems = $this->otherSchemaProblems($names, $others, $extensionTables, $recordedIn);
 
         foreach ($inspector->problems($connection) as $problem) {
             $about = $problem->table ?? (in_array($problem->kind, ['table', 'partition', 'primary'], true) ? $problem->name : null);
@@ -177,12 +183,16 @@ final class SchemaReader
     }
 
     /**
-     * The current schema, and on PostgreSQL the rest of the search path.
+     * The current schema, and the others that the dump has to name tables of.
      *
      * @return array{string, list<string>}
      */
     private function schemas(Connection $connection): array
     {
+        if ($connection->getDriverName() === 'sqlsrv') {
+            return $this->sqlServerSchemas($connection);
+        }
+
         if ($connection->getDriverName() !== 'pgsql') {
             return [
                 $connection->getSchemaBuilder()->getCurrentSchemaName()
@@ -204,12 +214,49 @@ final class SchemaReader
     }
 
     /**
+     * The user's default schema, and every other schema that holds a table: Laravel's
+     * wipe drops those too. Not Laravel's getCurrentSchemaName(), which is null for
+     * a schema called like "db_app".
+     *
+     * @return array{string, list<string>}
+     */
+    private function sqlServerSchemas(Connection $connection): array
+    {
+        $current = $connection->scalar('select schema_name()', [], false);
+
+        if (! is_string($current)) {
+            throw new RuntimeException('The user has no current schema in this SQL Server database; check the default schema of the user.');
+        }
+
+        $rows = $connection->selectFromWriteConnection('select distinct schema_name(schema_id) as name from sys.tables '
+            .'where is_ms_shipped = 0 and schema_id <> schema_id()');
+
+        return [$current, array_values(array_filter(array_map(fn (mixed $row): mixed => ((array) $row)['name'] ?? null, $rows), is_string(...)))];
+    }
+
+    /**
+     * SQL Server looks for an unqualified name in "dbo" after the user's own
+     * schema, so Laravel may keep its migrations there.
+     *
+     * @return string The table with its schema, without the prefix; as given when there is none.
+     */
+    private function resolved(Connection $connection, string $table): string
+    {
+        $schema = $connection->scalar(
+            "select object_schema_name(object_id(?, 'U'))", [$connection->getQueryGrammar()->wrapTable($table)], false,
+        );
+
+        return is_string($schema) && ! str_contains($table, '.') ? "{$schema}.{$table}" : $table;
+    }
+
+    /**
      * @param  list<string>  $schemas
      * @param  list<string>  $extensionTables
      * @return list<Problem>
      */
-    private function otherSchemaProblems(Connection $connection, array $schemas, array $extensionTables, string $migrationsTable): array
+    private function otherSchemaProblems(ServerNames $names, array $schemas, array $extensionTables, string $migrationsTable): array
     {
+        $connection = $names->connection;
         if ($schemas === []) {
             return [];
         }
@@ -218,14 +265,16 @@ final class SchemaReader
         $problems = [];
 
         foreach ($connection->getSchemaBuilder()->getTables($schemas) as $table) {
-            $unprefixed = str_starts_with($table['name'], $prefix) ? substr($table['name'], strlen($prefix)) : $table['name'];
+            $unprefixed = $names->unprefixed($table['name'], $prefix) ?? $table['name'];
 
             if (in_array($table['schema_qualified_name'], $extensionTables, true)
-                || "{$table['schema']}.{$unprefixed}" === $migrationsTable) {
+                || $names->same("{$table['schema']}.{$unprefixed}", $migrationsTable)) {
                 continue;
             }
 
-            $problems[] = new Problem('table', null, $table['schema_qualified_name'], 'is in another schema of the search_path');
+            $problems[] = new Problem('table', null, $table['schema_qualified_name'], $connection->getDriverName() === 'sqlsrv'
+                ? 'is in another schema'
+                : 'is in another schema of the search_path');
         }
 
         return $problems;
