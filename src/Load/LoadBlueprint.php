@@ -19,6 +19,7 @@ use PDO;
 use Phema\PdoParser;
 use Phema\SqlText;
 use RuntimeException;
+use Stringable;
 use Throwable;
 use UnitEnum;
 
@@ -61,6 +62,7 @@ final class LoadBlueprint extends Blueprint
     public function build(): void
     {
         try {
+            $this->writeAsStrings();
             $this->escapeMySqlStrings();
             $this->writeSqlServerStrings();
             $this->replaceRestrict();
@@ -507,7 +509,7 @@ final class LoadBlueprint extends Blueprint
     {
         $driver = $this->connection->getDriverName();
 
-        foreach ($this->getAddedColumns() as $column) {
+        foreach ($this->getColumns() as $column) {
             $default = $column->get('default');
 
             if (! $default instanceof Expression) {
@@ -524,6 +526,26 @@ final class LoadBlueprint extends Blueprint
     }
 
     /**
+     * Laravel puts any object into the SQL as the string it turns into, and an
+     * enum as its value. Made that here, they are checked and escaped as one.
+     */
+    private function writeAsStrings(): void
+    {
+        $text = fn (mixed $value): mixed => $value instanceof Stringable && ! $value instanceof Expression ? (string) $value : $value;
+
+        foreach ([...$this->getColumns(), ...$this->getCommands(), ...$this->foreignKeys] as $definition) {
+            foreach ($definition->getAttributes() as $key => $given) {
+                $value = $key === 'default' && $given instanceof UnitEnum ? enum_value($given) : $given;
+                $value = is_array($value) ? array_map($text, $value) : $text($value);
+
+                if ($value !== $given) {
+                    $definition->set((string) $key, $value);
+                }
+            }
+        }
+    }
+
+    /**
      * Laravel quotes a default without N, and it would pass through the code
      * page of the database. As an expression it is also held to what SQL
      * Server would lose from a string.
@@ -534,9 +556,8 @@ final class LoadBlueprint extends Blueprint
             return;
         }
 
-        foreach ($this->getAddedColumns() as $column) {
+        foreach ($this->getColumns() as $column) {
             $default = $column->get('default');
-            $default = $default instanceof UnitEnum ? enum_value($default) : $default;
 
             if (is_string($default) && preg_match('/[^\x00-\x7F]|\\\\[\r\n]/', $default) === 1) {
                 $column->set('default', $this->enclosed("N'".str_replace("'", "''", $default)."'"));
@@ -573,7 +594,7 @@ final class LoadBlueprint extends Blueprint
             return;
         }
 
-        foreach ($this->getAddedColumns() as $column) {
+        foreach ($this->getColumns() as $column) {
             if (array_filter(['storedAs', 'virtualAs', 'storedAsJson', 'virtualAsJson'], fn (string $key): bool => $column->get($key) !== null) !== []) {
                 throw new RuntimeException("Laravel cannot write the generated column [{$this->asString($column->get('name'))}] on SQL Server.");
             }
@@ -632,7 +653,7 @@ final class LoadBlueprint extends Blueprint
     {
         $driver = $this->connection->getDriverName();
 
-        foreach ($this->getAddedColumns() as $column) {
+        foreach ($this->getColumns() as $column) {
             $name = $column->get('name');
 
             if ($column->get('type') === 'enum' && is_string($name) && str_contains($name, '"') && in_array($driver, ['pgsql', 'sqlite', 'sqlsrv'], true)) {
@@ -658,7 +679,7 @@ final class LoadBlueprint extends Blueprint
             }
         }
 
-        foreach ([...$this->getAddedColumns(), ...$this->getCommands(), ...$this->foreignKeys] as $definition) {
+        foreach ([...$this->getColumns(), ...$this->getCommands(), ...$this->foreignKeys] as $definition) {
             $name = $definition->get('name');
             $name = $name !== null && is_string($name) ? $name : (is_string($index = $definition->get('index')) ? $index : '');
             $type = $definition->get('type');
@@ -681,6 +702,8 @@ final class LoadBlueprint extends Blueprint
                         // A foreign key's is an action, a column's the time of the change.
                         $key === 'onUpdate' => $definition instanceof ForeignKeyDefinition ? 'action' : 'update',
                         $key === 'onDelete' => 'action',
+                        // What PostgreSQL converts the values of a changed column with.
+                        $key === 'using' => 'expression',
                         in_array($key, ['storedAs', 'virtualAs', 'storedAsJson', 'virtualAsJson', 'generatedAs', 'definition', 'expression'], true) => 'expression',
                         in_array($key, ['collation', 'charset', 'algorithm', 'language', 'subtype', 'lock'], true) => 'name',
                         in_array($key, ['length', 'precision', 'total', 'places', 'srid', 'dimensions'], true) => 'number',
@@ -816,7 +839,7 @@ final class LoadBlueprint extends Blueprint
             return;
         }
 
-        foreach ($this->getAddedColumns() as $column) {
+        foreach ($this->getColumns() as $column) {
             $default = $column->get('default');
 
             if (is_string($default)) {
