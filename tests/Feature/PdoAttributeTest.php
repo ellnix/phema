@@ -11,13 +11,18 @@ use Phema\Load\LoadFailed;
 use Phema\SessionSettings;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\SqlServer;
+use Phema\Tests\Support\SqlServerEngine;
 use Phema\Tests\Support\TestDatabase;
 
 /*
  * An application's PDO attributes can turn NULL and the empty string into each
  * other and change the case of column names. Neither may change what Phema does.
  */
-$plan = Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb');
+// Until the release that supports it, only a test registers SQL Server.
+beforeEach(fn () => SqlServerEngine::register());
+
+$plan = Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb', 'sqlsrv');
 
 if ($plan->run === []) {
     foreach ($plan->skip as $reason) {
@@ -41,10 +46,15 @@ function withAttributeDatabases(string $engine, Closure $test): void
     $key = match ($engine) {
         'sqlite' => 'integer primary key autoincrement',
         'pgsql' => 'serial primary key',
+        'sqlsrv' => 'int identity primary key',
         default => 'int auto_increment primary key',
     };
     // SQLite keeps no length, so a schema with one cannot be dumped from it.
-    $string = $engine === 'sqlite' ? 'varchar' : 'varchar(20)';
+    $string = match ($engine) {
+        'sqlite' => 'varchar',
+        'sqlsrv' => 'nvarchar(20)',
+        default => 'varchar(20)',
+    };
     $number = $engine === 'sqlite' ? 'integer' : 'int';
     $databases = [];
     config(['phema.schema_file' => $path = sys_get_temp_dir().'/phema-'.bin2hex(random_bytes(6)).'.php']);
@@ -84,9 +94,11 @@ function refusingPdo(TestDatabase $database, string $refuses, int $attribute, in
 {
     DB::extend($database->connection, function (array $config, string $name) use ($refuses, $attribute, $value): Connection {
         $text = fn (string $key): string => is_scalar($config[$key] ?? null) ? (string) $config[$key] : '';
-        $dsn = $config['driver'] === 'sqlite'
-            ? "sqlite:{$text('database')}"
-            : ($config['driver'] === 'pgsql' ? 'pgsql' : 'mysql').":host={$text('host')};port={$text('port')};dbname={$text('database')}";
+        $dsn = match ($config['driver']) {
+            'sqlite' => "sqlite:{$text('database')}",
+            'sqlsrv' => "sqlsrv:Server={$text('host')},{$text('port')};Database={$text('database')};APP={$text('appname')};TrustServerCertificate=1",
+            default => ($config['driver'] === 'pgsql' ? 'pgsql' : 'mysql').":host={$text('host')};port={$text('port')};dbname={$text('database')}",
+        };
         $pdo = new class($dsn, $text('username'), $text('password')) extends PDO
         {
             public string $refuses = '';
@@ -319,14 +331,24 @@ foreach (array_diff($plan->run, ['sqlite']) as $engine) {
         try {
             $connection = DB::connection($database->connection);
             Ddl::run($connection, 'create table t (a int)');
-            [$id, $kill] = $engine === 'pgsql'
-                ? ['pg_backend_pid()', 'select pg_terminate_backend(?, 5000)']
-                : ['connection_id()', 'kill ?'];
-            $lost = $connection->scalar("select {$id}", [], false);
-            DB::connection($other->connection)->statement($kill, [$lost]);
+            [$id, $kill] = match ($engine) {
+                'pgsql' => ['select pg_backend_pid()', 'select pg_terminate_backend(?, 5000)'],
+                // A new session may get the number of the one that was ended, so the connection is told by its own id.
+                'sqlsrv' => ['select convert(nvarchar(36), connection_id) from sys.dm_exec_connections where session_id = @@spid and parent_connection_id is null', null],
+                default => ['select connection_id()', 'kill ?'],
+            };
+            $lost = $connection->scalar($id, [], false);
+
+            if ($kill === null) {
+                // SQL Server's kill takes the session's number, and no parameter.
+                $session = $connection->scalar('select @@spid', [], false);
+                SqlServer::run(DB::connection($other->connection), 'kill '.(is_numeric($session) ? (int) $session : 0));
+            } else {
+                DB::connection($other->connection)->statement($kill, [$lost]);
+            }
 
             expect(commandOutput('phema:dump', $database)[0])->toBe(0)
-                ->and($connection->scalar("select {$id}", [], false))->not->toBe($lost)
+                ->and($connection->scalar($id, [], false))->not->toBe($lost)
                 ->and($connection->getPdo()->getAttribute(PDO::ATTR_ORACLE_NULLS))->toBe(PDO::NULL_TO_STRING);
         } finally {
             @unlink($path);

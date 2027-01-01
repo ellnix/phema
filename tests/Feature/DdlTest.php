@@ -11,7 +11,7 @@ use Phema\Tests\Support\TestDatabase;
  * A fixture that is only half run would be mirrored by the loaded database,
  * and the round trip would pass.
  */
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
     it("throws for an error in any statement of a script on {$engine}", function (string $script) use ($engine) {

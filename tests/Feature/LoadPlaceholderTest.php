@@ -13,13 +13,17 @@ use Phema\PhemaSchema;
 use Phema\Read\MySqlInspector;
 use Phema\Read\SchemaReader;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\SqlServerEngine;
 use Phema\Tests\Support\TestDatabase;
 
 /*
  * The file's text must reach the server as it is. PDO's prepare() looks for
  * parameters in it, and before PHP 8.4 loses track of strings at a backslash.
  */
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+// Until the release that supports it, only a test registers SQL Server.
+beforeEach(fn () => SqlServerEngine::register());
+
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->skip as $engine => $reason) {
     it("loads text that looks like parameters on {$engine}")->skip($reason);
@@ -49,7 +53,10 @@ foreach ($plan->run as $engine) {
                     }
 
                     $table->enum('choice', ['?', ':x', '??'])->default('??');
-                    $table->string('made', 100)->storedAs("case when k > 0 then '? :x ??' end")->nullable();
+                    // The loader refuses a generated column on SQL Server.
+                    if (Schema::getConnection()->getDriverName() !== 'sqlsrv') {
+                        $table->string('made', 100)->storedAs("case when k > 0 then '? :x ??' end")->nullable();
+                    }
                     $table->comment('it\'s \\ ? :x ??');
                 });
             }
@@ -67,10 +74,14 @@ foreach ($plan->run as $engine) {
             $row = (array) $connection->table('t')->first();
             $columns = array_column($connection->getSchemaBuilder()->getColumns('t'), 'comment', 'name');
 
-            expect($row)->toBe(['k' => 1, ...$schema::TEXT, 'choice' => '??', 'made' => '? :x ??']);
+            $made = $engine === 'sqlsrv' ? [] : ['made' => '? :x ??'];
+            // pdo_sqlsrv gives numbers as strings.
+            $row['k'] = is_numeric($row['k']) ? (int) $row['k'] : $row['k'];
 
-            // SQLite has no comments.
-            if ($engine !== 'sqlite') {
+            expect($row)->toBe(['k' => 1, ...$schema::TEXT, 'choice' => '??', ...$made]);
+
+            // SQLite has no comments, and Laravel writes none on SQL Server.
+            if (! in_array($engine, ['sqlite', 'sqlsrv'], true)) {
                 expect(array_intersect_key($columns, $schema::TEXT))->toBe($schema::TEXT)
                     ->and(array_column($connection->getSchemaBuilder()->getTables(), 'comment'))->toContain('it\'s \\ ? :x ??');
             }
@@ -146,8 +157,10 @@ foreach ($plan->run as $engine) {
     // prepares, a ";" in an expression cannot be told from the end of the statement.
     it("loads an expression that holds a \";\" wherever it cannot end the statement on {$engine}", function (string $default, bool $emulated) use ($engine) {
         $database = placeholderDatabase($engine, $emulated);
-        $unprepared = PHP_VERSION_ID < 80400 && $engine !== 'sqlite' && str_contains($default, '?');
-        $refused = $unprepared || ($emulated && $engine !== 'sqlite');
+        // SQL Server reads the statement the same either way.
+        $splits = ! in_array($engine, ['sqlite', 'sqlsrv'], true);
+        $unprepared = PHP_VERSION_ID < 80400 && $splits && str_contains($default, '?');
+        $refused = $unprepared || ($emulated && $splits);
 
         try {
             $failure = placeholderLoadFailure($database, function (Blueprint $table) use ($default) {
@@ -182,7 +195,7 @@ foreach ($plan->run as $engine) {
         try {
             $failure = placeholderLoadFailure($database, fn (Blueprint $table) => $table->integer('k'));
             $read = fn () => (new SchemaReader)->read(
-                DB::connection($database->connection), (new PhemaEngines)->inspector(DB::connection($database->connection)), 'migrations',
+                DB::connection($database->connection), app(PhemaEngines::class)->inspector(DB::connection($database->connection)), 'migrations',
             );
 
             if (PHP_VERSION_ID < 80400 && in_array($engine, ['mysql', 'mariadb'], true)) {
@@ -200,7 +213,7 @@ foreach ($plan->run as $engine) {
 }
 
 // SQLite would run the part before a ";" in such a name and drop the rest of the table without a word.
-foreach (array_intersect(['sqlite', 'pgsql'], $plan->run) as $engine) {
+foreach (array_intersect(['sqlite', 'pgsql', 'sqlsrv'], $plan->run) as $engine) {
     it("refuses an enum column whose name Laravel cannot write on {$engine}", function () use ($engine) {
         $database = TestDatabase::fresh($engine, 'a');
 

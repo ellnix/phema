@@ -14,7 +14,7 @@ use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\FakeSchema;
 use Phema\Tests\Support\TestDatabase;
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
     test("{$engine}: circular and self-referencing foreign keys load", function () use ($engine) {
@@ -44,11 +44,11 @@ foreach ($plan->run as $engine) {
                 ->and(array_column($builder->getForeignKeys('beta'), 'foreign_table'))->toContain('alpha', 'beta')
                 ->and(data_get($builder->getForeignKeys('alpha')[0] ?? null, 'foreign_table'))->toBe('beta');
 
-            DB::connection($database->connection)->table('alpha')->insert(['id' => 1]);
-            DB::connection($database->connection)->table('beta')->insert(['id' => 1, 'alpha_id' => 1, 'parent_id' => 1]);
+            DB::connection($database->connection)->table('alpha')->insert(['beta_id' => null]);
+            DB::connection($database->connection)->table('beta')->insert(['alpha_id' => 1, 'parent_id' => 1]);
             DB::connection($database->connection)->table('alpha')->where('id', 1)->update(['beta_id' => 1]);
 
-            expect(DB::connection($database->connection)->table('alpha')->value('beta_id'))->toBe(1);
+            expect(DB::connection($database->connection)->table('alpha')->value('beta_id'))->toEqual(1);
         } finally {
             TestDatabase::dropAll([$database]);
         }

@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Schema;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\TestDatabase;
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
     test("{$engine}: phema:load refuses a non-empty database and changes nothing", function () use ($engine) {
@@ -64,7 +64,8 @@ foreach ($plan->run as $engine) {
 
             $rows = DB::connection($database->connection)->table('migrations')
                 ->orderBy('batch')->orderBy('migration')->get(['migration', 'batch'])
-                ->map(fn (object $row): array => (array) $row)->all();
+                // pdo_sqlsrv gives numbers as strings.
+                ->map(fn (object $row): array => ['migration' => data_get($row, 'migration'), 'batch' => is_numeric($batch = data_get($row, 'batch')) ? (int) $batch : $batch])->all();
 
             expect($exit)->toBe(0)
                 ->and($output)->toContain('load_schema.php')

@@ -18,7 +18,7 @@ use Phema\Tests\Support\TestDatabase;
  * Each rule for what is copied into a statement, told apart from the error a
  * server would give without it: the refusal itself, and nothing left behind.
  */
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 /**
  * Loads table "t" and returns why that was refused, or null.

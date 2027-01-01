@@ -18,7 +18,7 @@ use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\SetupApp;
 use Phema\Tests\Support\TestDatabase;
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 const NOT_CHECKED = 'changed by hand beyond what Phema can check';
 
 /** A schema file as phema:dump writes it, with the given code as its definition(). */
@@ -93,7 +93,7 @@ foreach ($plan->run as $engine) {
     ]);
 
     test("{$engine}: a file that may not run twice is loaded as it is, with a warning", function (string $body) use ($engine) {
-        SetupApp::run($engine, function (SetupApp $app) use ($body): void {
+        SetupApp::run($engine, function (SetupApp $app) use ($body, $engine): void {
             $database = $app->database('a');
             $other = $app->database('b');
             SetupApp::precious($database);
@@ -112,7 +112,8 @@ foreach ($plan->run as $engine) {
 
             [$exit, $output] = fresh($database);
 
-            expect($output)->toContain(NOT_CHECKED)
+            // SQL Server can undo the wipe, and has nothing to warn of.
+            expect(str_contains($output, NOT_CHECKED))->toBe($engine !== 'sqlsrv')
                 ->and($exit)->toBe(0)
                 ->and(SetupApp::schema($database)->hasTable('wanted'))->toBeTrue();
         });
@@ -130,17 +131,20 @@ foreach ($plan->run as $engine) {
         'a transaction of its own' => ["DB::beginTransaction(); if (Schema::hasTable('wanted')) { throw new LogicException('there'); } DB::commit(); WANTED"],
     ]);
 
-    test("{$engine}: an edited file that the load refuses fails after the wipe, as before, with a warning", function () use ($engine) {
-        SetupApp::run($engine, function (SetupApp $app): void {
+    test("{$engine}: an edited file that the load refuses fails after the wipe, and says what that cost", function () use ($engine) {
+        SetupApp::run($engine, function (SetupApp $app) use ($engine): void {
             $database = $app->database();
             SetupApp::precious($database);
             definitionFile($app, 'Schema::disableForeignKeyConstraints(); '.created('first', '$table->string(\'value\')->default(DB::raw(\'\\\'a\\\') --\'));'));
 
             [$exit, $output] = fresh($database);
 
+            $undone = $engine === 'sqlsrv';
+
             expect($exit)->toBe(1)
-                ->and($output)->toContain(NOT_CHECKED)->toContain('the old tables were dropped')
-                ->and(SetupApp::schema($database)->hasTable('precious'))->toBeFalse();
+                ->and($output)->toContain($undone ? 'Nothing was dropped.' : 'the old tables were dropped')
+                ->and(str_contains($output, NOT_CHECKED))->toBe(! $undone)
+                ->and(SetupApp::schema($database)->hasTable('precious'))->toBe($undone);
         });
     });
 

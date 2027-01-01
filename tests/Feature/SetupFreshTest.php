@@ -13,7 +13,7 @@ use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\SetupApp;
 use Phema\Tests\Support\TestDatabase;
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 $question = 'Are you sure you want to run this command?';
 
 foreach ($plan->run as $engine) {
@@ -62,25 +62,33 @@ foreach ($plan->run as $engine) {
         });
     });
 
-    test("{$engine}: phema:setup:fresh creates a missing database after a yes", function () use ($engine) {
-        SetupApp::run($engine, function (SetupApp $app): void {
-            $database = $app->database();
-            DB::purge($database->connection);
-            Engines::dropDatabase($database->engine, $database->name);
+    // SQL Server offers no missing database, as migrate does not there.
+    if ($engine !== 'sqlsrv') {
+        test("{$engine}: phema:setup:fresh creates a missing database after a yes", function () use ($engine) {
+            SetupApp::run($engine, function (SetupApp $app): void {
+                $database = $app->database();
+                DB::purge($database->connection);
+                Engines::dropDatabase($database->engine, $database->name);
 
-            SetupApp::artisan('phema:setup:fresh', $database)
-                ->expectsConfirmation('Would you like to create it?', 'yes')
-                ->assertExitCode(0);
+                SetupApp::artisan('phema:setup:fresh', $database)
+                    ->expectsConfirmation('Would you like to create it?', 'yes')
+                    ->assertExitCode(0);
 
-            expect(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+                expect(SetupApp::schema($database)->hasTable('later'))->toBeTrue();
+            });
         });
-    });
+    }
 
     test("{$engine}: phema:setup:fresh drops views only with --drop-views", function () use ($engine) {
         SetupApp::run($engine, function (SetupApp $app) use ($engine): void {
             $database = $app->database();
             DB::connection($database->connection)->statement('create view lone_view as select 1 as value');
-            $views = fn (): array => array_column(SetupApp::schema($database)->getViews($engine === 'pgsql' ? 'public' : ($engine === 'sqlite' ? 'main' : $database->name)), 'name');
+            $views = fn (): array => array_column(SetupApp::schema($database)->getViews(match ($engine) {
+                'pgsql' => 'public',
+                'sqlite' => 'main',
+                'sqlsrv' => 'dbo',
+                default => $database->name,
+            }), 'name');
 
             $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection]);
             $output = Artisan::output();
@@ -547,7 +555,7 @@ foreach (Engines::only('pgsql')->run as $engine) {
 
 foreach ($plan->run as $engine) {
     test("{$engine}: phema:setup:fresh says after a failure what the wipe cost, also with --quiet", function () use ($engine) {
-        SetupApp::run($engine, function (SetupApp $app): void {
+        SetupApp::run($engine, function (SetupApp $app) use ($engine): void {
             $database = $app->database('a', ['prefix' => 'app_']);
             SetupApp::precious($database);
             config(['phema.schema_file' => $app->file('failing.php', <<<'PHP'
@@ -573,6 +581,16 @@ foreach ($plan->run as $engine) {
 
             $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection, '--quiet' => true]);
             $output = Artisan::output();
+
+            // SQL Server undoes the wipe with the load.
+            if ($engine === 'sqlsrv') {
+                expect($exit)->toBe(1)
+                    ->and($output)->toContain('Phema could not load table')->toContain('Nothing was dropped.')->toContain('This will drop')
+                    ->and(str_contains($output, 'use it to start over'))->toBeFalse()
+                    ->and(SetupApp::table($database, 'precious')->value('value'))->toBe('keep');
+
+                return;
+            }
 
             expect($exit)->toBe(1)
                 ->and($output)->toContain('Phema could not load table')
@@ -771,23 +789,26 @@ foreach (Engines::only('sqlite')->run as $engine) {
 }
 
 foreach ($plan->run as $engine) {
-    test("{$engine}: phema:setup:fresh says again what it will drop once a missing database exists", function () use ($engine) {
-        SetupApp::run($engine, function (SetupApp $app): void {
-            $database = $app->database();
-            DB::purge($database->connection);
-            Engines::dropDatabase($database->engine, $database->name);
+    // SQL Server offers no missing database, as migrate does not there.
+    if ($engine !== 'sqlsrv') {
+        test("{$engine}: phema:setup:fresh says again what it will drop once a missing database exists", function () use ($engine) {
+            SetupApp::run($engine, function (SetupApp $app): void {
+                $database = $app->database();
+                DB::purge($database->connection);
+                Engines::dropDatabase($database->engine, $database->name);
 
-            $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection, '--force' => true]);
-            $output = Artisan::output();
-            $scopes = explode('This will drop', $output);
+                $exit = Artisan::call('phema:setup:fresh', ['--database' => $database->connection, '--force' => true]);
+                $output = Artisan::output();
+                $scopes = explode('This will drop', $output);
 
-            expect($exit)->toBe(0)
-                ->and($scopes)->toHaveCount(3)
-                ->and($scopes[1])->toContain('could not be asked')
-                ->and($scopes[2])->toContain($database->name)
-                ->and(str_contains($scopes[2], 'could not be asked'))->toBeFalse();
+                expect($exit)->toBe(0)
+                    ->and($scopes)->toHaveCount(3)
+                    ->and($scopes[1])->toContain('could not be asked')
+                    ->and($scopes[2])->toContain($database->name)
+                    ->and(str_contains($scopes[2], 'could not be asked'))->toBeFalse();
+            });
         });
-    });
+    }
 }
 
 foreach ($plan->skip as $engine => $reason) {

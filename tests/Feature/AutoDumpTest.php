@@ -1230,7 +1230,7 @@ it('counts no migration as begun when it only pretended', function () {
     });
 });
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
     it("warns that the file may be out of date when the only migration failed on {$engine}", function () use ($engine) {
@@ -1248,8 +1248,8 @@ foreach ($plan->run as $engine) {
 
                 expect($output->fetch())->toContain('The schema file may be out of date because a migration or its command failed. Fix that first. Once your migrations have run, run phema:dump.')
                     ->and($run->file())->toBeNull()
-                    // PostgreSQL rolls the migration back, and Phema cannot tell; the others leave the table.
-                    ->and(Schema::connection($database->connection)->hasTable('half'))->toBe($engine !== 'pgsql');
+                    // PostgreSQL and SQL Server roll the migration back, and Phema cannot tell; the others leave the table.
+                    ->and(Schema::connection($database->connection)->hasTable('half'))->toBe(! in_array($engine, ['pgsql', 'sqlsrv'], true));
             });
         } finally {
             TestDatabase::dropAll([$database]);

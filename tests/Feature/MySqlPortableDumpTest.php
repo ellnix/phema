@@ -6,9 +6,8 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Phema\Dump\SchemaFile;
-use Phema\Load\Loader;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\PortableLoad;
 use Phema\Tests\Support\TestDatabase;
 
 /*
@@ -52,7 +51,7 @@ function runPortableMigrations(string $connection): void
 $plan = Engines::only('mysql', 'mariadb');
 
 foreach ($plan->run as $source) {
-    foreach (array_diff(Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql')->run, [$source]) as $target) {
+    foreach (array_diff(Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv')->run, [$source]) as $target) {
         it("loads a {$source} dump on {$target}", function () use ($source, $target) {
             $databases = [];
             $path = sys_get_temp_dir().'/'.Engines::databaseName('a').'.portable.php';
@@ -65,7 +64,7 @@ foreach ($plan->run as $source) {
 
                 expect(Artisan::call('phema:dump', ['--database' => $a->connection]))->toBe(0);
 
-                app(Loader::class)->load(DB::connection($b->connection), app(SchemaFile::class)->load());
+                PortableLoad::of($b, $path, 'posts_parent_id_foreign');
 
                 $from = Schema::connection($a->connection);
                 $to = Schema::connection($b->connection);

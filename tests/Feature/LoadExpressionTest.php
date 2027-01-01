@@ -24,7 +24,7 @@ use Phema\Tests\Support\TestDatabase;
  * which may read them differently. A load is either refused, or makes exactly
  * the columns of the file: never fewer, never another table or constraint.
  */
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 /**
  * DDL whose expressions some engine splits in another place, by the engine that takes it.
@@ -217,7 +217,7 @@ foreach ($plan->run as $engine) {
 
     it("loads ordinary expressions on {$engine}", function (string $default, string $value, bool $emulated) use ($engine) {
         // "--1" is a comment everywhere but on MySQL and MariaDB, which want a space after the dashes.
-        if (str_contains($default, '--1') && in_array($engine, ['sqlite', 'pgsql'], true)) {
+        if (str_contains($default, '--1') && in_array($engine, ['sqlite', 'pgsql', 'sqlsrv'], true)) {
             $value = '5';
         }
 
@@ -229,7 +229,7 @@ foreach ($plan->run as $engine) {
                 $table->integer('k');
                 $table->string('c', 40)->default(expression($default));
             });
-            $unprepared = $emulated && $engine !== 'sqlite' && str_contains($default, ';');
+            $unprepared = $emulated && ! in_array($engine, ['sqlite', 'sqlsrv'], true) && str_contains($default, ';');
 
             if ($unprepared) {
                 expect($failure)->toContain('[c]', '";"');

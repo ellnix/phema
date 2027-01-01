@@ -26,12 +26,6 @@ use WeakMap;
  */
 final class SqlServerInspector implements Inspector
 {
-    /** Laravel creates only the Unicode types. */
-    private const array REFUSED_TYPES = [
-        'varchar' => 'is varchar, and the schema builder creates only nvarchar',
-        'char' => 'is char, and the schema builder creates only nchar',
-    ];
-
     /** Types whose values depend on the ANSI_PADDING they were created with; the Unicode ones are always padded. */
     private const array PADDED_TYPES = ['binary', 'varbinary', 'char', 'varchar'];
 
@@ -540,8 +534,6 @@ final class SqlServerInspector implements Inspector
 
                 if ($column['phema_alias'] === '1') {
                     $problem("uses the type {$column['phema_type_schema']}.{$type}, which loading does not create");
-                } elseif (isset(self::REFUSED_TYPES[$type])) {
-                    $problem(self::REFUSED_TYPES[$type]);
                 }
 
                 // The server's own columns of a graph table, which is reported as a whole.
@@ -695,7 +687,7 @@ final class SqlServerInspector implements Inspector
      */
     private function enums(Connection $connection, array &$problems): array
     {
-        $rows = $this->select($connection, 'select k.*, c.name as phema_column, y.name as phema_type, c.max_length as phema_length,
+        $rows = $this->select($connection, 'select k.*, c.name as phema_column, c.is_computed as phema_computed_column, y.name as phema_type, c.max_length as phema_length,
                 (select count(*) from sys.check_constraints o where o.parent_object_id = k.parent_object_id
                     and o.parent_column_id = k.parent_column_id) as phema_checks
             from sys.check_constraints k
@@ -733,12 +725,14 @@ final class SqlServerInspector implements Inspector
             $value = "N'(?:[^']++|'')*+'";
             $comparison = preg_quote('['.str_replace(']', ']]', $column).']=', '/').$value;
 
-            if ($row['phema_type'] === 'nvarchar' && $row['phema_length'] === '510' && $row['phema_checks'] === '1'
+            // computed() has no call for a check, which would be lost without a word.
+            if ($row['phema_computed_column'] === '0'
+                && $row['phema_type'] === 'nvarchar' && $row['phema_length'] === '510' && $row['phema_checks'] === '1'
                 && $row['is_disabled'] === '0' && $row['is_not_for_replication'] === '0'
                 && preg_match("/^\\({$comparison}(?: OR {$comparison})*\\)$/", $definition) === 1) {
                 preg_match_all('/'.preg_quote('['.str_replace(']', ']]', $column).']=', '/')."N'((?:[^']++|'')*+)'/", $definition, $matches);
-                // Reported in reverse, and quotes stay doubled: Laravel writes the values as they are.
-                $enums[$table][$column] = array_reverse($matches[1]);
+                // Reported in reverse.
+                $enums[$table][$column] = array_map(fn (string $value): string => str_replace("''", "'", $value), array_reverse($matches[1]));
 
                 continue;
             }

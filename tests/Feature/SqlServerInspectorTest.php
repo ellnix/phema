@@ -76,8 +76,8 @@ it('finds nothing wrong with what the builder creates, and reads it all', functi
             ->and($facts['rate'])->toMatchArray($literal('1.5'))
             ->and($facts['at'])->toMatchArray($expression('(getdate())'))
             ->and($facts['day'])->toMatchArray($expression('(CONVERT([date],getdate()))'))
-            // In the migration's order, and as given.
-            ->and($facts['kind'])->toMatchArray(['enum' => ['b', "a''x", 'c']])
+            // In the migration's order, and unescaped.
+            ->and($facts['kind'])->toMatchArray(['enum' => ['b', "a'x", 'c']])
             ->and($facts['doubled'])->toMatchArray(['generated' => '([count]*(2))', 'stored' => true])
             ->and($facts['upper_email'])->toMatchArray(['generated' => '(upper([email]))', 'stored' => false])
             ->and($facts['id'])->toMatchArray(['autoIncrement' => true])
@@ -124,8 +124,7 @@ it('reports what Laravel cannot write', function (string $ddl, array $keys) {
         expect(array_map(fn (Problem $problem): string => $problem->key(), $database->problems))->toContain(...$keys);
     });
 })->with([
-    // Types (1.2)
-    'varchar and char' => ['create table t (a varchar(10), b char(2), c varchar(max))', ['column:t.a', 'column:t.b', 'column:t.c']],
+    // Types (1.2); those the builder has no call for are the type map's to refuse.
     'an alias type' => ['create type dbo.code from nvarchar(5)
         GO
         create table t (a dbo.code)', ['column:t.a', 'type:code']],
@@ -162,6 +161,7 @@ it('reports what Laravel cannot write', function (string $ddl, array $keys) {
     'identity not for replication' => ['create table t (a int identity not for replication primary key)', ['option:t.a.identity_replication']],
     // Checks (2.5)
     'a check of another form' => ['create table t (a int check (a > 0), constraint named check (a < 10))', ['check:t.1', 'check:t.named']],
+    'an enum check on a computed column, which computed() cannot carry' => ["create table t (a nvarchar(9), c as (convert(nvarchar(255), a)) persisted check (c in (N'x', N'y')))", ['check:t.1']],
     'an enum of another length' => ["create table t (a nvarchar(10) check (a in (N'x', N'y')))", ['check:t.1']],
     'an enum without N' => ["create table t (a nvarchar(255) check (a in ('x', 'y')))", ['check:t.1']],
     'a negated enum' => ["create table t (a nvarchar(255) check (a not in (N'x')))", ['check:t.1']],
@@ -572,7 +572,7 @@ it('reads a database at compatibility level 100, where Laravel cannot list index
 
 it('reads only the tables of the prefix, and reports objects of any name', function () {
     SqlServerCatalog::with('create table pre_t (a int check (a > 0))
-        create table other (a varchar(1))
+        create table other (a int check (a > 0))
         GO
         create trigger o on other after insert as select 1
         GO
@@ -604,7 +604,7 @@ it('reads the same whatever PDO is told to do with rows', function () {
     foreach ([[], ['options' => $options]] as $settings) {
         SqlServerCatalog::with('select 1', function (Connection $connection) use (&$read): void {
             builderTables($connection);
-            $connection->statement('create table odd (a varchar(1))');
+            $connection->statement('create table odd (a int check (a > 0))');
             $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'migrations');
             $read[] = [$database->tables, array_map(fn (Problem $problem): string => $problem->key(), $database->problems)];
         }, $settings);
@@ -612,7 +612,7 @@ it('reads the same whatever PDO is told to do with rows', function () {
 
     // The names of the foreign keys are the server's own, and random only where unnamed.
     expect($read[1])->toEqual($read[0])
-        ->and($read[0][1])->toBe(['column:odd.a']);
+        ->and($read[0][1])->toBe(['check:odd.1']);
 });
 
 it('sends as many queries for many tables as for one', function () {

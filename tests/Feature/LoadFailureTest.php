@@ -16,7 +16,7 @@ use Phema\Tests\Support\TestDatabase;
 
 final class LoaderBindingBlueprint extends Blueprint {}
 
-$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
+$plan = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
     test("{$engine}: failure rolls back where possible, records no names, and restores Blueprint", function () use ($engine) {
@@ -41,7 +41,7 @@ foreach ($plan->run as $engine) {
                 ->toThrow(LoadFailed::class, 'table [first]');
 
             $builder = Schema::connection($a->connection);
-            $transactional = in_array($engine, ['sqlite', 'pgsql'], true);
+            $transactional = in_array($engine, ['sqlite', 'pgsql', 'sqlsrv'], true);
 
             expect($builder->hasTable('first'))->toBe(! $transactional)
                 ->and($builder->hasTable('second'))->toBe(! $transactional)

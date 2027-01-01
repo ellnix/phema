@@ -7,16 +7,15 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Phema\Dump\SchemaFile;
-use Phema\Load\Loader;
 use Phema\Tests\Support\Engines;
+use Phema\Tests\Support\PortableLoad;
 use Phema\Tests\Support\TestDatabase;
 
 /*
  * Ordinary migrations on PostgreSQL, dumped, must load on every other engine.
  */
 $source = Engines::only('pgsql');
-$targets = Engines::only('sqlite', 'mysql', 'mariadb');
+$targets = Engines::only('sqlite', 'mysql', 'mariadb', 'sqlsrv');
 
 // An engine CI did not ask for registers nothing, since CI fails on a skip.
 foreach ($source->skip + $targets->skip as $engine => $reason) {
@@ -69,7 +68,7 @@ foreach ($source->run === [] ? [] : $targets->run as $engine) {
 
             expect(Artisan::call('phema:dump', ['--database' => $from->connection]))->toBe(0);
 
-            app(Loader::class)->load(DB::connection($to->connection), app(SchemaFile::class)->load());
+            PortableLoad::of($to, $path, 'posts_parent_id_foreign');
 
             $loaded = Schema::connection($to->connection);
 
