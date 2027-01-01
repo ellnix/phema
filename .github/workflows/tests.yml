@@ -185,6 +185,31 @@ jobs:
       - name: Run tests
         run: vendor/bin/pest --ci --fail-on-skipped
 
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PHEMA_TEST_ENGINES: sqlsrv
+      PHEMA_SQLSERVER_IMAGE: mcr.microsoft.com/mssql/server:2022-latest
+      PHEMA_EXPECTED_LARAVEL: '13'
+      PHEMA_EXPECTED_SERVER_VERSION: '16'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4'
+          coverage: none
+          extensions: mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite, pdo_sqlsrv
+          tools: composer:v2
+      - name: Start database
+        run: docker compose up -d --wait sqlserver
+      - name: Install dependencies
+        run: composer update --with "laravel/framework:13.*" --with "orchestra/testbench:11.*" --no-interaction --prefer-dist
+      - name: Run tests
+        run: vendor/bin/pest --ci --fail-on-skipped
+
   portable:
     runs-on: ubuntu-latest
     timeout-minutes: 15
