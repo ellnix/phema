@@ -439,6 +439,7 @@ Also refused:
 - an enum column whose name has a double quote, on PostgreSQL, SQLite and SQL Server
 - on SQL Server, a non-ASCII character in a string written without `N` in an expression, as in `DB::raw("'é'")`: write `N'é'`. Plain defaults need nothing
 - on SQL Server, a backslash right before a line break in a default, another expression or an enum value, where both would be lost
+- on MySQL and MariaDB, an `enum()` or `set()` value in which only a backslash escapes a quote, as in `a\'b` (write `a''b`), and a backslash in the JSON path of `storedAsJson()` or `virtualAsJson()`
 - before PHP 8.4, a table prefix with `?` or `:`, on MySQL and MariaDB. `phema:dump` refuses it too
 
 `phema:dump` does not report the two `;` cases, because they depend on the PHP version and the connection that load the file.
