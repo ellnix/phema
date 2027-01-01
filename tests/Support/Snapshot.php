@@ -34,6 +34,7 @@ final class Snapshot
                 ? MySqlSnapshot::expected(MySqlSnapshot::of($connection), $database->engine === 'mariadb')
                 : MySqlSnapshot::of($connection),
             'pgsql' => self::pgsql($connection, $source),
+            'sqlsrv' => $source ? SqlServerSnapshot::expected(SqlServerSnapshot::of($connection)) : SqlServerSnapshot::of($connection),
             default => throw new InvalidArgumentException("No snapshot for [{$database->engine}] yet."),
         };
 

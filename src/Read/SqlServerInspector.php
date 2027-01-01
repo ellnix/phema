@@ -26,12 +26,6 @@ use WeakMap;
  */
 final class SqlServerInspector implements Inspector
 {
-    /** Laravel creates only the Unicode types. */
-    private const array REFUSED_TYPES = [
-        'varchar' => 'is varchar, and the schema builder creates only nvarchar',
-        'char' => 'is char, and the schema builder creates only nchar',
-    ];
-
     /** Types whose values depend on the ANSI_PADDING they were created with; the Unicode ones are always padded. */
     private const array PADDED_TYPES = ['binary', 'varbinary', 'char', 'varchar'];
 
@@ -540,8 +534,6 @@ final class SqlServerInspector implements Inspector
 
                 if ($column['phema_alias'] === '1') {
                     $problem("uses the type {$column['phema_type_schema']}.{$type}, which loading does not create");
-                } elseif (isset(self::REFUSED_TYPES[$type])) {
-                    $problem(self::REFUSED_TYPES[$type]);
                 }
 
                 // The server's own columns of a graph table, which is reported as a whole.
@@ -737,8 +729,8 @@ final class SqlServerInspector implements Inspector
                 && $row['is_disabled'] === '0' && $row['is_not_for_replication'] === '0'
                 && preg_match("/^\\({$comparison}(?: OR {$comparison})*\\)$/", $definition) === 1) {
                 preg_match_all('/'.preg_quote('['.str_replace(']', ']]', $column).']=', '/')."N'((?:[^']++|'')*+)'/", $definition, $matches);
-                // Reported in reverse, and quotes stay doubled: Laravel writes the values as they are.
-                $enums[$table][$column] = array_reverse($matches[1]);
+                // Reported in reverse.
+                $enums[$table][$column] = array_map(fn (string $value): string => str_replace("''", "'", $value), array_reverse($matches[1]));
 
                 continue;
             }
