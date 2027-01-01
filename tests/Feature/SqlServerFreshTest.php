@@ -369,13 +369,19 @@ foreach ($plan->run as $engine) {
         SetupApp::run('sqlsrv', function (SetupApp $app): void {
             $database = $app->database();
             $connection = DB::connection($database->connection);
-            SqlServer::run($connection, 'create table accounts (id int primary key) with (system_versioning = on, ledger = on)');
-            SqlServer::run($connection, 'create table entries (id int primary key, account_id int references accounts (id)) with (ledger = on (append_only = on))');
+            // Servers before 2022 have no ledger tables, and no columns to ask about them.
+            $ledger = (int) $database->serverVersion() >= 16;
+
+            if ($ledger) {
+                SqlServer::run($connection, 'create table accounts (id int primary key) with (system_versioning = on, ledger = on)');
+                SqlServer::run($connection, 'create table entries (id int primary key, account_id int references accounts (id)) with (ledger = on (append_only = on))');
+            }
 
             [$exit, $output] = freshRun($database, ['--drop-views' => true]);
 
             expect($exit)->toBe(0)
-                ->and($output)->toContain('MSSQL_DroppedLedgerTable_')->toContain('dbo.accounts, dbo.entries')
+                ->and(str_contains($output, 'MSSQL_DroppedLedgerTable_'))->toBe($ledger)
+                ->and(str_contains($output, 'dbo.accounts, dbo.entries'))->toBe($ledger)
                 ->and(tablesAfterFresh($database))->toContain('load_parents');
 
             // The test trait takes what is kept for nothing that it would drop.
