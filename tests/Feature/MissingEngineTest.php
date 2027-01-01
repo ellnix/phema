@@ -57,6 +57,23 @@ test('a local run without the variable runs reachable engines and skips only unr
         ->and($plan->skip['mariadb'])->toContain('docker compose up -d --wait mariadb');
 });
 
+test('a skipped engine is not said to need starting where PHP cannot talk to it', function (string $engine, string $error, string $remedy) {
+    $plan = planFor(
+        ['PHEMA_TEST_ENGINES' => false, 'CI' => false],
+        fn (string $probed): ?string => $probed === $engine ? $error : null,
+    );
+
+    expect($plan->skip[$engine])->toBe("{$engine} is not reachable: {$error}. {$remedy}");
+})->with([
+    'no PDO driver for SQL Server' => ['sqlsrv', 'could not find driver', 'Install the PHP extension pdo_sqlsrv.'],
+    'no PDO driver for MariaDB' => ['mariadb', 'could not find driver', 'Install the PHP extension pdo_mysql.'],
+    'no ODBC driver' => [
+        'sqlsrv',
+        'SQLSTATE[IMSSP]: This extension requires the Microsoft ODBC Driver for SQL Server to communicate with SQL Server.',
+        'Install msodbcsql18, which pdo_sqlsrv does not bring.',
+    ],
+]);
+
 test('a local run fails when SQLite is missing and keeps the driver error', function () {
     expect(fn () => planFor(
         ['PHEMA_TEST_ENGINES' => false, 'CI' => false],
