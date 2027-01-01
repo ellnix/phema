@@ -78,7 +78,7 @@ final class Engines
                 'mysql', 'mariadb' => sprintf('mysql:host=%s;port=%d', $server['host'], $server['port']),
                 'pgsql' => sprintf('pgsql:host=%s;port=%d;dbname=postgres;connect_timeout=1', $server['host'], $server['port']),
                 // pdo_sqlsrv has no timeout attribute.
-                'sqlsrv' => self::sqlServerDsn($server, 3),
+                'sqlsrv' => self::sqlServerDsn($server, 1),
                 default => throw new InvalidArgumentException("Unsupported engine [{$engine}]."),
             };
 

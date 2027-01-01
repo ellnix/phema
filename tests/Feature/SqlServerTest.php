@@ -16,7 +16,7 @@ use Phema\Tests\Support\TestDatabase;
 $plan = Engines::only('sqlsrv');
 
 foreach ($plan->run as $engine) {
-    test("a {$engine} test database is emptied when made again and gone once dropped, whoever is in it", function () use ($engine) {
+    test("a {$engine} test database is emptied when made again and gone once dropped, with another session in it", function () use ($engine) {
         $first = TestDatabase::fresh($engine);
 
         try {
