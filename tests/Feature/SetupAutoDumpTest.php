@@ -32,7 +32,7 @@ function autoDumps(string $file): stdClass
 $plan = Engines::only('sqlite', 'sqlsrv');
 
 foreach ($plan->run as $engine) {
-    test('the setup commands dump once when pending migrations ran, and not otherwise', function (string $command, bool $pending) use ($engine) {
+    test("{$engine}: the setup commands dump once when pending migrations ran, and not otherwise", function (string $command, bool $pending) use ($engine) {
         SetupApp::run($engine, function (SetupApp $app) use ($command, $pending): void {
             $database = $app->database();
             $app->default($database);
@@ -69,7 +69,7 @@ foreach ($plan->run as $engine) {
         });
     })->with(['phema:setup', 'phema:setup:fresh'])->with(['pending migrations' => true, 'nothing pending' => false]);
 
-    test('the setup commands dump nothing and say so when a pending migration fails', function (string $command) use ($engine) {
+    test("{$engine}: the setup commands dump nothing and say so when a pending migration fails", function (string $command) use ($engine) {
         SetupApp::run($engine, function (SetupApp $app) use ($command): void {
             $database = $app->database();
             $app->default($database);
