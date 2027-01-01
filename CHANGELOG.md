@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- SQL Server 2017 and newer is supported: `phema:dump`, the automatic update, `phema:load`, `phema:setup`, `phema:setup:fresh` and the test trait. There `phema:setup:fresh` wipes and loads in one transaction, so a schema file that fails to load leaves the old tables in place. See the README for what cannot be dumped and what a file from another engine may need.
+
 ### Fixed
 
-- `phema:load` and `phema:setup` now check and write the columns that a hand-edited schema file changes with `->change()`, and values it gives as objects such as `str()`, like those of new columns. Before, a raw default or generated expression in a changed column could do more to the table than its place allows, and a default or comment could be stored as other text than the file's. `phema:dump` writes neither.
+- `phema:load`, `phema:setup` and `phema:setup:fresh` now check and write the columns that a hand-edited schema file changes with `->change()`, and values it gives as objects such as `str()`, like those of new columns. Before, a raw default or generated expression in a changed column could do more to the table than its place allows, and a default or comment could be stored as other text than the file's. `phema:dump` writes neither.
 
 ## [0.3.0] - 2027-01-01
 
