@@ -29,12 +29,13 @@ test('a local run requires SQLite, probes the other engines and skips unreachabl
     );
 
     expect($plan->run)->toBe(['sqlite'])
-        ->and($plan->skip)->toHaveKeys(['mysql', 'mariadb', 'pgsql'])
-        ->and($probed)->toBe(['sqlite', 'mysql', 'mariadb', 'pgsql'])
+        ->and($plan->skip)->toHaveKeys(['mysql', 'mariadb', 'pgsql', 'sqlsrv'])
+        ->and($probed)->toBe(['sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv'])
         ->and($plan->skip['mysql'])->toContain('Connection refused')
         ->and($plan->skip['mysql'])->toContain('docker compose up -d --wait mysql')
         ->and($plan->skip['mariadb'])->toContain('docker compose up -d --wait mariadb')
-        ->and($plan->skip['pgsql'])->toContain('docker compose up -d --wait postgres');
+        ->and($plan->skip['pgsql'])->toContain('docker compose up -d --wait postgres')
+        ->and($plan->skip['sqlsrv'])->toContain('docker compose up -d --wait sqlserver');
 });
 
 test('a local run without the variable runs reachable engines and skips only unreachable ones', function () {
@@ -50,8 +51,8 @@ test('a local run without the variable runs reachable engines and skips only unr
     );
 
     expect($plan->run)->toBe(['sqlite', 'mysql', 'pgsql'])
-        ->and($plan->skip)->toHaveKeys(['mariadb'])
-        ->and($probed)->toBe(['sqlite', 'mysql', 'mariadb', 'pgsql'])
+        ->and($plan->skip)->toHaveKeys(['mariadb', 'sqlsrv'])
+        ->and($probed)->toBe(['sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv'])
         ->and($plan->skip['mariadb'])->toContain('Service starting')
         ->and($plan->skip['mariadb'])->toContain('docker compose up -d --wait mariadb');
 });
@@ -154,6 +155,7 @@ test('CI requires the Laravel and server version expectations', function () {
     expect(fn () => $expectations->serverVersion('mysql'))->toThrow(RuntimeException::class, 'PHEMA_EXPECTED_MYSQL');
     expect(fn () => $expectations->serverVersion('mariadb'))->toThrow(RuntimeException::class, 'PHEMA_EXPECTED_MARIADB');
     expect(fn () => $expectations->serverVersion('pgsql'))->toThrow(RuntimeException::class, 'PHEMA_EXPECTED_PGSQL');
+    expect(fn () => $expectations->serverVersion('sqlsrv'))->toThrow(RuntimeException::class, 'PHEMA_EXPECTED_SQLSRV');
 });
 
 test('version expectations are optional locally and accept specific or generic server versions', function () {

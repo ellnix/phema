@@ -26,6 +26,7 @@ final readonly class VersionExpectations
             'PHEMA_EXPECTED_MYSQL' => getenv('PHEMA_EXPECTED_MYSQL'),
             'PHEMA_EXPECTED_MARIADB' => getenv('PHEMA_EXPECTED_MARIADB'),
             'PHEMA_EXPECTED_PGSQL' => getenv('PHEMA_EXPECTED_PGSQL'),
+            'PHEMA_EXPECTED_SQLSRV' => getenv('PHEMA_EXPECTED_SQLSRV'),
             'PHEMA_EXPECTED_LOWER_CASE_TABLE_NAMES' => getenv('PHEMA_EXPECTED_LOWER_CASE_TABLE_NAMES'),
         ]);
     }
@@ -50,6 +51,7 @@ final readonly class VersionExpectations
             'mysql' => 'PHEMA_EXPECTED_MYSQL',
             'mariadb' => 'PHEMA_EXPECTED_MARIADB',
             'pgsql' => 'PHEMA_EXPECTED_PGSQL',
+            'sqlsrv' => 'PHEMA_EXPECTED_SQLSRV',
             'sqlite' => null,
             default => throw new InvalidArgumentException("Unknown engine [{$engine}]."),
         };

@@ -14,7 +14,7 @@ use RuntimeException;
 final readonly class EngineSelection
 {
     /** @var list<string> */
-    public const array SUPPORTED = ['sqlite', 'mysql', 'mariadb', 'pgsql'];
+    public const array SUPPORTED = ['sqlite', 'mysql', 'mariadb', 'pgsql', 'sqlsrv'];
 
     /**
      * @param  array<string, string|false>  $env
@@ -54,7 +54,11 @@ final readonly class EngineSelection
                 if ($error === null) {
                     $run[] = $engine;
                 } else {
-                    $service = $engine === 'pgsql' ? 'postgres' : $engine;
+                    $service = match ($engine) {
+                        'pgsql' => 'postgres',
+                        'sqlsrv' => 'sqlserver',
+                        default => $engine,
+                    };
                     $skip[$engine] = "{$engine} is not reachable: {$error}. Start it with: docker compose up -d --wait {$service}";
                 }
             }

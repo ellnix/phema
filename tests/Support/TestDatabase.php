@@ -87,7 +87,11 @@ final readonly class TestDatabase
             throw new RuntimeException('The SQLite main database is missing.');
         }
 
-        $query = $this->engine === 'pgsql' ? 'select current_database()' : 'select database()';
+        $query = match ($this->engine) {
+            'pgsql' => 'select current_database()',
+            'sqlsrv' => 'select db_name()',
+            default => 'select database()',
+        };
         $statement = $pdo->query($query);
         if ($statement === false) {
             throw new RuntimeException("Could not read the current database name: {$query}");
@@ -106,6 +110,8 @@ final readonly class TestDatabase
         $query = match ($this->engine) {
             'mysql', 'mariadb' => 'select version()',
             'pgsql' => 'show server_version',
+            // A sql_variant unless cast.
+            'sqlsrv' => "select cast(serverproperty('ProductVersion') as nvarchar(128))",
             'sqlite' => 'select sqlite_version()',
             default => throw new InvalidArgumentException("Unknown engine [{$this->engine}]."),
         };
