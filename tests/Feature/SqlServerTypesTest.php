@@ -7,6 +7,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Phema\Dump\SchemaFile;
 use Phema\Load\Loader;
 use Phema\Tests\Support\Engines;
@@ -36,51 +37,71 @@ function sqlServerExpectSame(array $result): void
         ->and($result['files'][1])->toBe($result['files'][0]);
 }
 
-// Every builder method of the type map: the column as made from SQL, and the call that is written.
-it('writes each type as its builder call, and loads it back the same', function (string $type, string $call) {
-    $result = RoundTrip::of('sqlsrv', "create table t (c {$type})");
+/**
+ * Makes one table for each case, and expects its call among the lines of that table.
+ *
+ * @param  list<array{string, string}>  $cases  What is declared, and what the file says for it.
+ * @param  Closure(string): string  $columns
+ */
+function expectWritten(array $cases, Closure $columns): void
+{
+    $name = fn (int $i): string => sprintf('t%02d', $i);
+    $ddl = implode("\n", array_map(fn (int $i, array $case): string => "create table {$name($i)} ({$columns($case[0])})", array_keys($cases), $cases));
+    $result = RoundTrip::of('sqlsrv', $ddl);
 
-    expect($result['files'][0])->toContain("\$table->{$call}");
+    foreach ($cases as $i => [$declared, $call]) {
+        $table = Str::between($result['files'][0], "Schema::create('{$name($i)}'", '});');
+
+        // With what was declared, so that a failure says which case it is.
+        expect([$declared, str_contains($table, $call) ? $call : $table])->toBe([$declared, $call]);
+    }
+
     sqlServerExpectSame($result);
-})->with([
-    ['bigint not null', "bigInteger('c');"],
-    ['int not null', "integer('c');"],
-    ['smallint not null', "smallInteger('c');"],
-    ['tinyint not null', "unsignedTinyInteger('c');"],
-    ['bigint identity primary key', "bigIncrements('c');"],
-    ['int identity primary key', "increments('c');"],
-    ['smallint identity primary key', "smallIncrements('c');"],
-    ['tinyint identity primary key', "tinyIncrements('c');"],
-    ['bit null', "boolean('c')->nullable();"],
-    ['decimal(12,4) not null', "decimal('c', 12, 4);"],
-    ['numeric(38,0) not null', "decimal('c', 38, 0);"],
-    ['float not null', "float('c', 53);"],
-    ['float(25) not null', "float('c', 53);"],
-    ['real not null', "float('c', 24);"],
-    ['float(24) not null', "float('c', 24);"],
-    ['nvarchar(40) not null', "string('c', 40);"],
-    ['nvarchar(4000) not null', "string('c', 4000);"],
-    ['nvarchar(max) not null', "longText('c');"],
-    ['nchar(26) not null', "char('c', 26);"],
-    ['uniqueidentifier not null', "uuid('c');"],
-    ['date not null', "date('c');"],
-    ['datetime not null', "dateTime('c', 0);"],
-    ['datetime2(1) not null', "dateTime('c', 1);"],
-    ['datetime2 not null', "dateTime('c', 7);"],
-    ['datetimeoffset not null', "dateTimeTz('c', 0);"],
-    ['datetimeoffset(3) not null', "dateTimeTz('c', 3);"],
-    ['time not null', "time('c', 0);"],
-    ['time(6) not null', "time('c', 6);"],
-    ['varbinary(40) not null', "binary('c', 40);"],
-    ['binary(16) not null', "binary('c', 16, true);"],
-    ['varbinary(max) not null', "binary('c');"],
-    ['geometry null', "geometry('c')->nullable();"],
-    ['geography null', "geography('c')->nullable();"],
-    ['int not null, d as (c + 1)', "computed('d', '([c]+(1))');"],
-    ['int not null, d as (isnull(c, 0)) persisted not null', "computed('d', '(isnull([c],(0)))')->persisted();"],
-    ['int not null, d as (c * 2) persisted', "computed('d', '([c]*(2))')->persisted();"],
-    ['nvarchar(9) collate Latin1_General_BIN2 not null', "string('c', 9)->collation('Latin1_General_BIN2');"],
-]);
+}
+
+// Every builder method of the type map: the column as made from SQL, and the call that is written.
+// One table each, so that one round trip serves them all.
+it('writes each type as its builder call, and loads it back the same', function () {
+    expectWritten([
+        ['bigint not null', "bigInteger('c');"],
+        ['int not null', "integer('c');"],
+        ['smallint not null', "smallInteger('c');"],
+        ['tinyint not null', "unsignedTinyInteger('c');"],
+        ['bigint identity primary key', "bigIncrements('c');"],
+        ['int identity primary key', "increments('c');"],
+        ['smallint identity primary key', "smallIncrements('c');"],
+        ['tinyint identity primary key', "tinyIncrements('c');"],
+        ['bit null', "boolean('c')->nullable();"],
+        ['decimal(12,4) not null', "decimal('c', 12, 4);"],
+        ['numeric(38,0) not null', "decimal('c', 38, 0);"],
+        ['float not null', "float('c', 53);"],
+        ['float(25) not null', "float('c', 53);"],
+        ['real not null', "float('c', 24);"],
+        ['float(24) not null', "float('c', 24);"],
+        ['nvarchar(40) not null', "string('c', 40);"],
+        ['nvarchar(4000) not null', "string('c', 4000);"],
+        ['nvarchar(max) not null', "longText('c');"],
+        ['nchar(26) not null', "char('c', 26);"],
+        ['uniqueidentifier not null', "uuid('c');"],
+        ['date not null', "date('c');"],
+        ['datetime not null', "dateTime('c', 0);"],
+        ['datetime2(1) not null', "dateTime('c', 1);"],
+        ['datetime2 not null', "dateTime('c', 7);"],
+        ['datetimeoffset not null', "dateTimeTz('c', 0);"],
+        ['datetimeoffset(3) not null', "dateTimeTz('c', 3);"],
+        ['time not null', "time('c', 0);"],
+        ['time(6) not null', "time('c', 6);"],
+        ['varbinary(40) not null', "binary('c', 40);"],
+        ['binary(16) not null', "binary('c', 16, true);"],
+        ['varbinary(max) not null', "binary('c');"],
+        ['geometry null', "geometry('c')->nullable();"],
+        ['geography null', "geography('c')->nullable();"],
+        ['int not null, d as (c + 1)', "computed('d', '([c]+(1))');"],
+        ['int not null, d as (isnull(c, 0)) persisted not null', "computed('d', '(isnull([c],(0)))')->persisted();"],
+        ['int not null, d as (c * 2) persisted', "computed('d', '([c]*(2))')->persisted();"],
+        ['nvarchar(9) collate Latin1_General_BIN2 not null', "string('c', 9)->collation('Latin1_General_BIN2');"],
+    ], fn (string $type): string => "c {$type}");
+});
 
 // What Laravel creates for each of its methods reads back to one of the above, and stays.
 it('round-trips every column the builder can create', function () {
@@ -118,38 +139,34 @@ it('round-trips every column the builder can create', function () {
     sqlServerExpectSame($result);
 });
 
-// Definition, the printed call, and the value a row gets, from the source and from the load.
-it('writes each default as its builder call, and loads it back the same', function (string $column, string $call) {
-    $result = RoundTrip::of('sqlsrv', "create table t (id int not null, c {$column})");
-
-    expect($result['files'][0])->toContain($call);
-    sqlServerExpectSame($result);
-})->with([
-    ["nvarchar(20) not null default 'it''s'", "default('it\\'s')"],
-    ["nvarchar(20) not null default N'日本'", "default('日本')"],
-    ["nvarchar(20) not null default ''", "default('')"],
-    ['int not null default 5', 'default(5)'],
-    ['int not null default -5', 'default(-5)'],
-    ["int not null default '5'", 'default(5)'],
-    ['tinyint not null default 255', 'default(255)'],
-    ['bigint not null default 9223372036854775807', 'default(9223372036854775807)'],
-    ['decimal(20,0) not null default 9223372036854775807', "default('9223372036854775807')"],
-    ['decimal(8,2) not null default 1.5', "default('1.5')"],
-    ['float not null default 2.5', "default('2.5')"],
-    ['bit not null default 1', 'default(true)'],
-    ["bit not null default '0'", 'default(false)'],
-    ['int not null default 1.5', "default(DB::raw('((1.5))'))"],
-    ['float not null default 1e10', "default(DB::raw('((1.0000000000000000e+010))'))"],
-    ['datetime not null default getdate()', 'useCurrent()'],
-    ['datetime2(3) not null default current_timestamp', 'useCurrent()'],
-    ['datetimeoffset not null default getdate()', 'useCurrent()'],
-    ['date not null default cast(getdate() as date)', 'useCurrent()'],
-    ['time not null default getdate()', "default(DB::raw('(getdate())'))"],
-    ['int null default null', "integer('c')->nullable();"],
-    ['uniqueidentifier not null default newid()', "default(DB::raw('(newid())'))"],
-    ["nvarchar(20) not null default 'a' + 'b'", "default(DB::raw('(\\'a\\'+\\'b\\')'))"],
-    ["nvarchar(20) not null default upper(N'é')", "default(DB::raw('(upper(N\\'é\\'))'))"],
-]);
+it('writes each default as its builder call, and loads it back the same', function () {
+    expectWritten([
+        ["nvarchar(20) not null default 'it''s'", "default('it\\'s')"],
+        ["nvarchar(20) not null default N'日本'", "default('日本')"],
+        ["nvarchar(20) not null default ''", "default('')"],
+        ['int not null default 5', 'default(5)'],
+        ['int not null default -5', 'default(-5)'],
+        ["int not null default '5'", 'default(5)'],
+        ['tinyint not null default 255', 'default(255)'],
+        ['bigint not null default 9223372036854775807', 'default(9223372036854775807)'],
+        ['decimal(20,0) not null default 9223372036854775807', "default('9223372036854775807')"],
+        ['decimal(8,2) not null default 1.5', "default('1.5')"],
+        ['float not null default 2.5', "default('2.5')"],
+        ['bit not null default 1', 'default(true)'],
+        ["bit not null default '0'", 'default(false)'],
+        ['int not null default 1.5', "default(DB::raw('((1.5))'))"],
+        ['float not null default 1e10', "default(DB::raw('((1.0000000000000000e+010))'))"],
+        ['datetime not null default getdate()', 'useCurrent()'],
+        ['datetime2(3) not null default current_timestamp', 'useCurrent()'],
+        ['datetimeoffset not null default getdate()', 'useCurrent()'],
+        ['date not null default cast(getdate() as date)', 'useCurrent()'],
+        ['time not null default getdate()', "default(DB::raw('(getdate())'))"],
+        ['int null default null', "integer('c')->nullable();"],
+        ['uniqueidentifier not null default newid()', "default(DB::raw('(newid())'))"],
+        ["nvarchar(20) not null default 'a' + 'b'", "default(DB::raw('(\\'a\\'+\\'b\\')'))"],
+        ["nvarchar(20) not null default upper(N'é')", "default(DB::raw('(upper(N\\'é\\'))'))"],
+    ], fn (string $column): string => "id int not null, c {$column}");
+});
 
 // The same statement into the source and into the loaded database gives the same row.
 it('gives a row the same values in the loaded database', function () {

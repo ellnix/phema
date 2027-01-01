@@ -53,6 +53,27 @@ function withListed(string $engine, string $ddl, Closure $test, array $settings 
 }
 
 /**
+ * Where the listing differs from Laravel on SQL Server, on purpose: Laravel
+ * reports bytes and display widths, the listing the declared length and scale.
+ *
+ * @param  array<string, mixed>  $column
+ * @return array<string, mixed>
+ */
+function asDeclaredOnSqlServer(array $column): array
+{
+    // A time's display width is that of the value without a fraction, then a dot and the digits.
+    $whole = ['datetime2' => 19, 'datetimeoffset' => 26, 'time' => 8];
+    $type = is_string($column['type']) ? $column['type'] : '';
+
+    if (preg_match('/^(nchar|nvarchar|datetime2|datetimeoffset|time)\((\d+)\)$/', $type, $match) === 1) {
+        $number = isset($whole[$match[1]]) ? max(0, (int) $match[2] - $whole[$match[1]] - 1) : intdiv((int) $match[2], 2);
+        $column['type'] = "{$match[1]}({$number})";
+    }
+
+    return $column;
+}
+
+/**
  * Compares every table of the current schema that Laravel can be asked about.
  *
  * @return int How many tables were compared.
@@ -79,7 +100,13 @@ function expectListedAsLaravelDoes(Connection $connection): int
             continue;
         }
 
-        expect([$name, $listing->columns($name)])->toBe([$name, $schema->getColumns($name)])
+        $columns = $schema->getColumns($name);
+
+        if ($connection->getDriverName() === 'sqlsrv') {
+            $columns = array_map(asDeclaredOnSqlServer(...), $columns);
+        }
+
+        expect([$name, $listing->columns($name)])->toBe([$name, $columns])
             ->and([$name, $byName($listing->foreignKeys($name))])->toBe([$name, $byName($schema->getForeignKeys($name))]);
         $compared++;
     }
