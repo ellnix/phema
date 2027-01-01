@@ -69,7 +69,13 @@ final class SchemaReader
             }
         }
 
-        $problems = $this->otherSchemaProblems($names, $others, $extensionTables, $migrationsTable);
+        $recordedIn = $migrationsTable;
+
+        if ($migrationsName === null && $connection->getDriverName() === 'sqlsrv') {
+            $recordedIn = $this->resolved($connection, $migrationsTable);
+        }
+
+        $problems = $this->otherSchemaProblems($names, $others, $extensionTables, $recordedIn);
 
         foreach ($inspector->problems($connection) as $problem) {
             $about = $problem->table ?? (in_array($problem->kind, ['table', 'partition', 'primary'], true) ? $problem->name : null);
@@ -226,6 +232,21 @@ final class SchemaReader
             .'where is_ms_shipped = 0 and schema_id <> schema_id()');
 
         return [$current, array_values(array_filter(array_map(fn (mixed $row): mixed => ((array) $row)['name'] ?? null, $rows), is_string(...)))];
+    }
+
+    /**
+     * SQL Server looks for an unqualified name in "dbo" after the user's own
+     * schema, so Laravel may keep its migrations there.
+     *
+     * @return string The table with its schema, without the prefix; as given when there is none.
+     */
+    private function resolved(Connection $connection, string $table): string
+    {
+        $schema = $connection->scalar(
+            "select object_schema_name(object_id(?, 'U'))", [$connection->getQueryGrammar()->wrapTable($table)], false,
+        );
+
+        return is_string($schema) && ! str_contains($table, '.') ? "{$schema}.{$table}" : $table;
     }
 
     /**

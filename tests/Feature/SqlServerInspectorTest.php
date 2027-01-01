@@ -468,6 +468,34 @@ it('does not take a comment of an index for one of a column', function () {
     });
 });
 
+it('does not read a migrations table that only another schema has', function () {
+    SqlServerCatalog::with('create schema other
+        GO
+        create table other.migrations (id int identity primary key, migration nvarchar(255) not null, batch int not null)
+        GO
+        insert into other.migrations (migration, batch) values (N\'elsewhere\', 1)', function (Connection $connection): void {
+        $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'migrations');
+
+        expect($database->migrations)->toBe([])
+            ->and(array_map(fn (Problem $problem): string => $problem->key(), $database->problems))->toBe(['table:other.migrations']);
+    });
+});
+
+it('leaves out a foreign key into another schema, and names it', function () {
+    SqlServerCatalog::with('create schema other
+        GO
+        create table other.p (id int primary key)
+        create table p (id int primary key)
+        create table t (p int constraint k references other.p)', function (Connection $connection): void {
+        $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'migrations');
+
+        expect(array_map(fn (Problem $problem): array => [$problem->key(), $problem->reason], $database->problems))->toBe([
+            ['table:other.p', 'is in another schema'],
+            ['foreign:t.k', 'references a table in another schema'],
+        ])->and($database->tables[1]->foreignKeys)->toBe([]);
+    });
+});
+
 // The default collation of a server ignores case.
 it('reads all of a table under a prefix and a migrations table spelt otherwise', function () {
     SqlServerCatalog::with('create schema other

@@ -187,6 +187,31 @@ it('reads the default schema of the user, whatever it is called', function () {
     });
 });
 
+// SQL Server looks for an unqualified name in "dbo" after the user's own schema.
+it('reads the migrations where Laravel finds them from a default schema db_app', function (string $ownTable, array $recorded, array $others) {
+    asReader("create schema db_app
+        GO
+        alter role db_owner add member reader
+        alter user reader with default_schema = db_app
+        GO
+        insert into dbo.migrations (migration, batch) values (N'in_dbo', 1)
+        {$ownTable}", function (Connection $connection) use ($recorded, $others): void {
+        $database = (new SchemaReader)->read($connection, new SqlServerInspector, 'migrations');
+
+        expect($database->migrations)->toBe($recorded)
+            ->and($database->tables)->toBe([])
+            ->and(array_values(array_filter(
+                array_map(fn (Problem $problem): string => $problem->key(), $database->problems),
+                fn (string $key): bool => str_ends_with($key, '.migrations'),
+            )))->toBe($others);
+    });
+})->with([
+    'only dbo has one' => ['', ['in_dbo'], []],
+    'both have one' => ["create table db_app.migrations (id int identity primary key, migration nvarchar(255) not null, batch int not null)
+        GO
+        insert into db_app.migrations (migration, batch) values (N'own', 1)", ['own'], ['table:dbo.migrations']],
+]);
+
 it('stops where the default schema of the user does not exist', function () {
     asReader('alter role db_owner add member reader
         alter user reader with default_schema = nowhere', function (Connection $connection): void {
