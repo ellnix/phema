@@ -12,7 +12,6 @@ use Phema\Read\TableListing;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\RoundTrip;
-use Phema\Tests\Support\SqlServerEngine;
 use Phema\Tests\Support\TestDatabase;
 
 /*
@@ -22,9 +21,6 @@ use Phema\Tests\Support\TestDatabase;
  * comma, loses what the server cuts off at group_concat_max_len, and in
  * releases that do not compare the table mixes up keys that share a name.
  */
-// Until the release that supports it, only a test registers SQL Server.
-beforeEach(fn () => SqlServerEngine::register());
-
 $plan = Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb', 'sqlsrv');
 
 if ($plan->run === []) {

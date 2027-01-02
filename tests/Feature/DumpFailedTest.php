@@ -5,11 +5,8 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\DB;
 use Phema\Dump\Dumper;
 use Phema\Dump\DumpFailed;
-use Phema\Engines as PhemaEngines;
-use Phema\Read\SqlServerInspector;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
-use Phema\Tests\Support\FakeTypeMap;
 use Phema\Tests\Support\TestDatabase;
 
 /*
@@ -23,11 +20,6 @@ foreach ($plan->run as $engine) {
         $database = TestDatabase::fresh($engine);
 
         try {
-            // Phema does not register SQL Server yet.
-            if ($engine === 'sqlsrv') {
-                app()->instance(PhemaEngines::class, new PhemaEngines(['sqlsrv' => [SqlServerInspector::class, FakeTypeMap::class]]));
-            }
-
             config(['phema.schema_file' => sys_get_temp_dir()."/{$database->name}.failed.php", 'phema.dumps_enabled' => true]);
             $connection = DB::connection($database->connection);
             Ddl::run($connection, 'create view monthly_report as select 1 as one');

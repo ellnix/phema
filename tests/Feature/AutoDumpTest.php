@@ -16,6 +16,7 @@ use Illuminate\Database\Events\MigrationsStarted;
 use Illuminate\Database\Events\SchemaLoaded;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Console\ClosureCommand;
@@ -70,8 +71,7 @@ function autoDumping(Closure $test, array $config = []): void
         // The provider booted before this config, with auto-dump off.
         app()->register(PhemaServiceProvider::class, force: true);
         DB::listen(function ($query) use ($run): void {
-            // The SQLite inspector asks this once for every dump.
-            if (str_contains($query->sql, "type in ('view', 'trigger')")) {
+            if ($run->readsTheCatalog($query->sql)) {
                 $run->dumps++;
             }
         });
@@ -95,11 +95,19 @@ final class MigrationRun
 
     public function __construct()
     {
-        $this->default = TestDatabase::fresh('sqlite', 'a');
-        $this->other = TestDatabase::fresh('sqlite', 'b');
+        $this->default = TestDatabase::fresh(Engines::forCommands(), 'a');
+        $this->other = TestDatabase::fresh(Engines::forCommands(), 'b');
         // A new path every time: the migrator remembers the files it has required.
         $this->directory = sys_get_temp_dir().'/'.uniqid($this->default->name.'.autodump.');
         mkdir($this->directory.'/migrations', recursive: true);
+    }
+
+    /**
+     * Whether this is what the inspector asks once for every dump.
+     */
+    public function readsTheCatalog(string $sql): bool
+    {
+        return str_contains($sql, $this->default->engine === 'sqlsrv' ? "is_member('db_owner')" : "type in ('view', 'trigger')");
     }
 
     public function migration(string $name, string $up, string $down = ''): void
@@ -276,7 +284,7 @@ it('keeps the old file and the exit code when the database cannot be described',
         $run->migration('000001_posts', creates('posts'));
         $run->artisan('migrate');
         $old = $run->file();
-        $run->migration('000002_report', "DB::statement('create view report as select 1');");
+        $run->migration('000002_report', "DB::statement('create view report as select 1 as one');");
 
         [$exit, $output] = $run->artisan('migrate', $options);
 
@@ -521,7 +529,7 @@ it('dumps after a schema:dump file was loaded and nothing was left to migrate', 
     autoDumping(function (MigrationRun $run): void {
         [, , $dumps] = command($run, function (): void {
             // As migrate does after loading database/schema/*.sql.
-            DB::statement('create table loaded (id integer primary key autoincrement not null)');
+            Schema::create('loaded', fn (Blueprint $table) => $table->id());
             event(new SchemaLoaded(DB::connection(), 'schema.sql'));
         });
 
@@ -570,8 +578,8 @@ it('writes to the error output, leaving what a command prints alone', function (
 it('warns about an Error too, with the message as it is', function () {
     autoDumping(function (MigrationRun $run): void {
         $run->migration('000001_posts', creates('posts'));
-        DB::listen(function ($query): void {
-            if (str_contains($query->sql, "type in ('view', 'trigger')")) {
+        DB::listen(function ($query) use ($run): void {
+            if ($run->readsTheCatalog($query->sql)) {
                 throw new Error('broke <info>here</info>');
             }
         });

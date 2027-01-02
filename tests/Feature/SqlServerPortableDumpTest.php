@@ -11,7 +11,6 @@ use Phema\Dump\SchemaFile;
 use Phema\Load\Loader;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
-use Phema\Tests\Support\SqlServerEngine;
 use Phema\Tests\Support\TestDatabase;
 
 /*
@@ -24,8 +23,6 @@ $targets = Engines::only('sqlite', 'mysql', 'mariadb', 'pgsql');
 foreach ($source->skip + $targets->skip as $engine => $reason) {
     it("loads a SQL Server dump on {$engine}")->skip($reason);
 }
-
-beforeEach(fn () => SqlServerEngine::register());
 
 /**
  * Dumps what $make puts into a SQL Server database, then runs $test with an

@@ -62,6 +62,16 @@ final class Engines
     }
 
     /**
+     * The engine for tests of a command that need one database and no engine in
+     * particular: SQLite, but SQL Server in a run that is for SQL Server alone,
+     * so that its job runs them on its server.
+     */
+    public static function forCommands(): string
+    {
+        return self::only('sqlite')->run === [] && self::only('sqlsrv')->run !== [] ? 'sqlsrv' : 'sqlite';
+    }
+
+    /**
      * The connection error for an engine, or null when it is reachable.
      */
     public static function connectionError(string $engine): ?string

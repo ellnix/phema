@@ -13,7 +13,6 @@ use Phema\Load\Loader;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\RoundTrip;
 use Phema\Tests\Support\SqlServer;
-use Phema\Tests\Support\SqlServerEngine;
 use Phema\Tests\Support\TestDatabase;
 
 $plan = Engines::only('sqlsrv');
@@ -25,8 +24,6 @@ if ($plan->run === []) {
 
     return;
 }
-
-beforeEach(fn () => SqlServerEngine::register());
 
 /**
  * @param  array{snapshots: array{array<array-key, mixed>, array<array-key, mixed>}, files: array{string, string}}  $result

@@ -12,16 +12,12 @@ use Phema\SessionSettings;
 use Phema\Tests\Support\Ddl;
 use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\SqlServer;
-use Phema\Tests\Support\SqlServerEngine;
 use Phema\Tests\Support\TestDatabase;
 
 /*
  * An application's PDO attributes can turn NULL and the empty string into each
  * other and change the case of column names. Neither may change what Phema does.
  */
-// Until the release that supports it, only a test registers SQL Server.
-beforeEach(fn () => SqlServerEngine::register());
-
 $plan = Engines::only('sqlite', 'pgsql', 'mysql', 'mariadb', 'sqlsrv');
 
 if ($plan->run === []) {

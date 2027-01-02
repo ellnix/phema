@@ -72,6 +72,24 @@ foreach ($plan->run as $engine) {
         });
     });
 
+    if ($engine === 'sqlsrv') {
+        test("{$engine}: phema:setup offers no missing database and prints what the server says", function (array $options) use ($engine) {
+            SetupApp::run($engine, function (SetupApp $app) use ($options): void {
+                $database = $app->database();
+                DB::purge($database->connection);
+                Engines::dropDatabase($database->engine, $database->name);
+
+                $exit = Artisan::call('phema:setup', ['--database' => $database->connection] + $options);
+                $output = Artisan::output();
+
+                expect($exit)->toBe(1)
+                    ->and($output)->toContain('Cannot open database "'.$database->name.'" requested by the login.')
+                    ->and(str_contains($output, 'Would you like to create it?'))->toBeFalse()
+                    ->and(fn () => SetupApp::schema($database)->getTables())->toThrow(Exception::class);
+            });
+        })->with(['asking' => [[]], 'forced' => [['--force' => true]]]);
+    }
+
     // SQL Server offers no missing database, as migrate does not there.
     if ($engine !== 'sqlsrv') {
         test("{$engine}: phema:setup creates a missing database after a yes", function () use ($engine, $create) {

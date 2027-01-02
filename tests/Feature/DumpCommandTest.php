@@ -3,13 +3,16 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\SQLiteConnection;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Phema\Dump\Dumper;
 use Phema\Dump\DumpFailed;
 use Phema\Flags;
+use Phema\Tests\Support\Engines;
 use Phema\Tests\Support\TestDatabase;
 
 /**
@@ -20,7 +23,7 @@ use Phema\Tests\Support\TestDatabase;
  */
 function onTwoDatabases(Closure $test): void
 {
-    $databases = [TestDatabase::fresh('sqlite', 'a'), TestDatabase::fresh('sqlite', 'b')];
+    $databases = [TestDatabase::fresh(Engines::forCommands(), 'a'), TestDatabase::fresh(Engines::forCommands(), 'b')];
     [$a, $b] = $databases;
     $path = sys_get_temp_dir().'/'.$a->name.'.command.php';
 
@@ -35,8 +38,8 @@ function onTwoDatabases(Closure $test): void
             'phema.ignore' => [],
             'database.default' => $a->connection,
         ]);
-        DB::connection($a->connection)->statement('create table first (id integer primary key autoincrement not null)');
-        DB::connection($b->connection)->statement('create table second (id integer primary key autoincrement not null)');
+        Schema::connection($a->connection)->create('first', fn (Blueprint $table) => $table->increments('id'));
+        Schema::connection($b->connection)->create('second', fn (Blueprint $table) => $table->increments('id'));
 
         $test($a, $b, $path);
     } finally {
@@ -89,21 +92,24 @@ it('lists every problem, keeps the old file and exits 1', function () {
         phemaDump();
         $old = file_get_contents($path);
         $connection = DB::connection($a->connection);
-        $connection->statement('create view "<report>" as select 1');
-        $connection->statement('create table second (id integer primary key autoincrement not null, n integer check (n > 0))');
+        $connection->statement('create view "<report>" as select 1 as one');
+        $connection->statement('create table second (id integer primary key, n integer check (n > 0))');
 
         [$exit, $output] = phemaDump();
+
+        $sqlServer = $a->engine === 'sqlsrv';
 
         expect($exit)->toBe(1)
             ->and(file_get_contents($path))->toBe($old)
             ->and($output)->toContain(implode("\n", [
                 "Phema cannot describe 2 parts of this database. {$path} was not changed.",
                 '',
-                '  check:second.1   check constraints other than enums are not supported',
+                '  check:second.1   '.($sqlServer ? 'is a check constraint other than an enum' : 'check constraints other than enums are not supported'),
                 '  view:<report>    views are not supported',
                 '',
                 'To leave them out, add these keys to "ignore" in config/phema.php.',
-                "If your application depends on them, use Laravel's schema:dump instead.",
+                // Laravel's has none for SQL Server.
+                ...($sqlServer ? [] : ["If your application depends on them, use Laravel's schema:dump instead."]),
             ]));
     });
 });
@@ -189,7 +195,7 @@ it('can be used without the command, throwing every problem', function () {
         expect(app(Dumper::class)->dump($connection)->tables)->toHaveCount(1)
             ->and(is_file($path))->toBeTrue();
 
-        $connection->statement('create view report as select 1');
+        $connection->statement('create view report as select 1 as one');
 
         expect(fn () => app(Dumper::class)->dump($connection))->toThrow(DumpFailed::class, 'view:report');
     });
@@ -212,15 +218,19 @@ it('leaves everything outside the prefix to its owner', function (bool $prefixIn
         config(["database.connections.{$a->connection}.prefix_indexes" => $prefixIndexes]);
         DB::purge($a->connection);
         $connection = DB::connection($a->connection);
-        $connection->statement('create table app_posts (a integer unique)');
-        $connection->statement('create trigger theirs after insert on first begin select 1; end');
+        // The builder puts the prefix into the index's name only where "prefix_indexes" says so.
+        Schema::connection($a->connection)->create('posts', fn (Blueprint $table) => $table->integer('a')->unique());
+        $trigger = fn (string $name, string $table): string => $a->engine === 'sqlsrv'
+            ? "create trigger {$name} on {$table} after insert as select 1"
+            : "create trigger {$name} after insert on {$table} begin select 1; end";
+        $connection->statement($trigger('theirs', 'first'));
 
         [$exit] = phemaDump();
 
         expect($exit)->toBe(0)
             ->and((string) file_get_contents($path))->toContain("\$table->unique(['a'], '{$name}');");
 
-        $connection->statement('create trigger ours after insert on app_posts begin select 1; end');
+        $connection->statement($trigger('ours', 'app_posts'));
 
         $output = phemaDump()[1];
 
@@ -232,7 +242,11 @@ it('leaves everything outside the prefix to its owner', function (bool $prefixIn
 it('reads the migration names from the configured table', function (string|array $setting) {
     onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path) use ($setting): void {
         config(['database.migrations' => $setting]);
-        DB::connection($a->connection)->statement('create table history (id integer primary key autoincrement not null, migration varchar not null, batch integer not null)');
+        Schema::connection($a->connection)->create('history', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('migration');
+            $table->integer('batch');
+        });
         DB::connection($a->connection)->insert("insert into history (migration, batch) values ('2024_01_01_000000_create_first', 1)");
 
         [$exit] = phemaDump();
@@ -246,24 +260,26 @@ it('reads the migration names from the configured table', function (string|array
     'the array form' => [['table' => 'history']],
 ]);
 
-it('says which SQLite it needs', function () {
-    onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path): void {
-        DB::extend('old', fn () => new class(DB::connection($a->connection)->getPdo(), '', '', ['driver' => 'sqlite']) extends SQLiteConnection
-        {
-            public function getServerVersion(): string
+if (Engines::forCommands() === 'sqlite') {
+    it('says which SQLite it needs', function () {
+        onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path): void {
+            DB::extend('old', fn () => new class(DB::connection($a->connection)->getPdo(), '', '', ['driver' => 'sqlite']) extends SQLiteConnection
             {
-                return '3.36.0';
-            }
+                public function getServerVersion(): string
+                {
+                    return '3.36.0';
+                }
+            });
+            config(['database.connections.old' => ['driver' => 'sqlite']]);
+
+            [$exit, $output] = phemaDump('old');
+
+            expect($exit)->toBe(1)
+                ->and($output)->toContain('Phema needs SQLite 3.37 or newer; this is 3.36.0.')
+                ->and(is_file($path))->toBeFalse();
         });
-        config(['database.connections.old' => ['driver' => 'sqlite']]);
-
-        [$exit, $output] = phemaDump('old');
-
-        expect($exit)->toBe(1)
-            ->and($output)->toContain('Phema needs SQLite 3.37 or newer; this is 3.36.0.')
-            ->and(is_file($path))->toBeFalse();
     });
-});
+}
 
 it('treats "off" and "no" in the config as disabled', function (mixed $setting) {
     onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path) use ($setting): void {
@@ -281,17 +297,21 @@ it('shows names as they are in a failure, and what "ignore" left out', function 
     onTwoDatabases(function (TestDatabase $a, TestDatabase $b, string $path): void {
         config(['phema.ignore' => ['view:skipped*']]);
         $connection = DB::connection($a->connection);
-        $connection->statement("create view \"a<info>b\nc\" as select 1");
-        $connection->statement("create view \"skipped\nview\" as select 1");
+        $connection->statement("create view \"a<info>b\nc\" as select 1 as one");
+        $connection->statement("create view \"skipped\nview\" as select 1 as one");
         $connection->statement('create table t (a integer)');
-        $connection->statement('create index on_expression on t (abs(a))');
-        $connection->statement('create trigger upper after insert on T begin select 1; end');
+        // SQL Server has no index on an expression; a filtered one cannot be written either.
+        [$index, $trigger, $reason] = $a->engine === 'sqlsrv'
+            ? ['create index on_expression on t (a) where a > 0', 'create trigger upper on T after insert as select 1', 'has a filter']
+            : ['create index on_expression on t (abs(a))', 'create trigger upper after insert on T begin select 1; end', 'is on an expression'];
+        $connection->statement($index);
+        $connection->statement($trigger);
 
         [$exit, $output] = phemaDump();
 
         expect($exit)->toBe(1)
             ->and($output)->toContain('view:a<info>b\nc        views are not supported')
-            ->and($output)->toContain('is on an expression')
+            ->and($output)->toContain($reason)
             ->and($output)->toContain('trigger:t.upper')
             ->and($output)->toContain("Left out by \"ignore\":\n  view:skipped\\nview");
     });

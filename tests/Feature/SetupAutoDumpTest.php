@@ -19,8 +19,8 @@ function autoDumps(string $file): stdClass
     app()->register(PhemaServiceProvider::class, force: true);
     $dumps = (object) ['count' => 0];
     DB::listen(function ($query) use ($dumps): void {
-        // The SQLite inspector asks this once for every dump.
-        if (str_contains($query->sql, "type in ('view', 'trigger')")) {
+        // What the inspector asks once for every dump.
+        if (str_contains($query->sql, "type in ('view', 'trigger')") || str_contains($query->sql, "is_member('db_owner')")) {
             $dumps->count++;
         }
     });
@@ -28,9 +28,11 @@ function autoDumps(string $file): stdClass
     return $dumps;
 }
 
-// Only SQLite databases can be dumped so far.
-foreach (Engines::only('sqlite')->run as $engine) {
-    test('the setup commands dump once when pending migrations ran, and not otherwise', function (string $command, bool $pending) use ($engine) {
+// One engine that wipes with db:wipe, and the one that does not.
+$plan = Engines::only('sqlite', 'sqlsrv');
+
+foreach ($plan->run as $engine) {
+    test("{$engine}: the setup commands dump once when pending migrations ran, and not otherwise", function (string $command, bool $pending) use ($engine) {
         SetupApp::run($engine, function (SetupApp $app) use ($command, $pending): void {
             $database = $app->database();
             $app->default($database);
@@ -67,7 +69,7 @@ foreach (Engines::only('sqlite')->run as $engine) {
         });
     })->with(['phema:setup', 'phema:setup:fresh'])->with(['pending migrations' => true, 'nothing pending' => false]);
 
-    test('the setup commands dump nothing and say so when a pending migration fails', function (string $command) use ($engine) {
+    test("{$engine}: the setup commands dump nothing and say so when a pending migration fails", function (string $command) use ($engine) {
         SetupApp::run($engine, function (SetupApp $app) use ($command): void {
             $database = $app->database();
             $app->default($database);

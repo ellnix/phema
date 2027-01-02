@@ -41,7 +41,7 @@ final class SqlServerWipe
             return "A transaction is open on the [{$this->connection->getName()}] connection.";
         }
 
-        $memory = $this->names('select quotename(schema_name(schema_id)) + \'.\' + quotename(name) as item from sys.tables where is_memory_optimized = 1');
+        $memory = $this->names('select schema_name(schema_id) + \'.\' + name as item from sys.tables where is_memory_optimized = 1');
 
         if ($memory !== []) {
             return 'SQL Server cannot drop the memory-optimised tables ['.implode(', ', $memory).'] in a transaction. Drop them first.';
