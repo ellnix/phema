@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-02
+
 ### Added
 
 - SQL Server 2017 and newer is supported: `phema:dump`, the automatic update, `phema:load`, `phema:setup`, `phema:setup:fresh` and the test trait. There `phema:setup:fresh` wipes and loads in one transaction, so a schema file that fails to load leaves the old tables in place. See the README for what cannot be dumped and what a file from another engine may need.
@@ -55,7 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The schema file is updated after migrations, by default in the local environment.
 - The `ignore` setting leaves named tables, columns, indexes and other objects out of the schema file.
 
-[Unreleased]: https://github.com/ellnix/phema/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ellnix/phema/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ellnix/phema/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ellnix/phema/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ellnix/phema/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ellnix/phema/releases/tag/v0.1.0
