@@ -388,7 +388,7 @@ Dumped and loaded on the same engine, the structure is the same, except for this
 
 On another engine, `char(36)` from MySQL or older MariaDB becomes a native UUID column where there is one, which rejects other text, and `numeric` from SQLite becomes `decimal` with precision 38 and scale 10.
 
-Never preserved: auto-increment counters, the names of primary key, check, default and `NOT NULL` constraints, the order of indexes, grants and owners, tablespaces, comments on indexes and constraints, and the list of installed PostgreSQL extensions. On MySQL and MariaDB also not: index and column options that InnoDB accepts and ignores (`USING HASH`, `KEY_BLOCK_SIZE` on an index, `COLUMN_FORMAT`, `STORAGE`), `AUTOEXTEND_SIZE`, and an explicit `TRANSACTIONAL=1` on an Aria table. On SQL Server also not: filegroups, the `vardecimal` storage format, and extended properties on the database, on schemas, on indexes and on other things than tables, columns and constraints.
+Never preserved: auto-increment counters, the names of primary key, check, default and `NOT NULL` constraints, the order of indexes, grants and owners, tablespaces, comments on indexes and constraints (on SQL Server a comment on a constraint stops the dump instead), and the list of installed PostgreSQL extensions. On MySQL and MariaDB also not: index and column options that InnoDB accepts and ignores (`USING HASH`, `KEY_BLOCK_SIZE` on an index, `COLUMN_FORMAT`, `STORAGE`), `AUTOEXTEND_SIZE`, and an explicit `TRANSACTIONAL=1` on an Aria table. On SQL Server also not: filegroups, the `vardecimal` storage format, and extended properties on the database, on schemas, on indexes and on other things than tables, columns and constraints.
 
 ## Database privileges
 

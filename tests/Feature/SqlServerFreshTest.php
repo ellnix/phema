@@ -359,7 +359,7 @@ foreach ($plan->run as $engine) {
             [$exit, $output] = freshRun($database);
 
             expect($exit)->toBe(1)
-                ->and($output)->toContain('memory-optimised tables [[dbo].[fast]]')->toContain('Nothing was dropped.')
+                ->and($output)->toContain('memory-optimised tables [dbo.fast]')->toContain('Nothing was dropped.')
                 ->and(str_contains($output, 'This will drop'))->toBeFalse();
             expectUntouched($database);
         });
